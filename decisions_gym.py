@@ -74,6 +74,7 @@ def ask_scaledown(text: str, key: str, row: dict) -> dict:
     return harvest(data, status, latency, err, row)
 
 def harvest(data, status, latency, err, row: dict) -> dict:
+    row["timestamp"] = datetime.now(timezone.utc).isoformat()
     row.update(status=status, latency_s=latency, ok=status == 200, error=err)
     if data:
         ans = (data.get("answers") or {}).get("marker") or {}
