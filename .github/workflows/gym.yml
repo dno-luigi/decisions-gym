@@ -1,0 +1,45 @@
+name: decisions-gym
+on:
+  workflow_dispatch:
+    inputs:
+      backend:
+        description: "openrouter | scaledown | both"
+        default: "openrouter"
+      model:
+        description: "OpenRouter decision model id(s), comma-separated"
+        default: "typesafe/jev-1.14"
+      sizes:
+        description: "approx token targets, comma-separated"
+        default: "1000,8000,32000,70000,131072,200000"
+      positions:
+        description: "marker depth: start, middle, end"
+        default: "start,middle,end"
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run gym
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          SCALEDOWN_API_KEY: ${{ secrets.SCALEDOWN_API_KEY }}
+        run: |
+          ARGS=""
+          for m in $(echo "${{ github.event.inputs.model }}" | tr ',' ' '); do
+            ARGS="$ARGS --model $m"
+          done
+          python3 decisions_gym.py \
+            --backend "${{ github.event.inputs.backend }}" \
+            --sizes "${{ github.event.inputs.sizes }}" \
+            --positions "${{ github.event.inputs.positions }}" $ARGS
+      - name: Commit results
+        run: |
+          git config user.name "decisions-gym"
+          git config user.email "actions@users.noreply.github.com"
+          git add gym_results.csv
+          git commit -m "gym run $(date -u +%Y-%m-%dT%H:%MZ)" || echo "no changes"
+          git push
