@@ -39,7 +39,7 @@ jobs:
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
-          BACKEND="${{ github.event.inputs.backend || 'legal' }}"
+          BACKEND="${{ github.event.inputs.backend || 'task1' }}"
           if [ "$BACKEND" = "legal" ]; then
             python - <<'PYEOF'
           import decisions_gym as dg, os, threading, hashlib, re, json
@@ -78,6 +78,55 @@ jobs:
               print("legal "+SRC[0]+" "+m+" "+str(status)+" "+str(row["fields_hit"])+"/5",flush=True)
           dg.write_rows("gym_results.csv",rows)
           print("legal step one wrote "+str(len(rows))+" rows to gym_results.csv",flush=True)
+          PYEOF
+          elif [ "$BACKEND" = "task1" ]; then
+            python - <<'PYEOF'
+          import decisions_gym as dg, os, hashlib, re, json
+          KEY=os.environ.get("OPENROUTER_API_KEY","")
+          FIELDS={"contracting_parties":{"type":"text","instructions":"Find full legal names of contracting parties"},"effective_date":{"type":"text","instructions":"Find the execution or effective date"},"termination_clause":{"type":"text","instructions":"Find terms or notice days for contract termination"},"governing_law":{"type":"text","instructions":"Find the state or jurisdiction governing the agreement"},"liability_cap":{"type":"text","instructions":"Find specific dollar cap or liability limitations"}}
+          SRC=("sec_settlement_exhibit","https://www.sec.gov/Archives/edgar/data/93410/000009341024000007/ex101psusharesettled.htm")
+          b=dg.ut_fetch(SRC[1]); h=hashlib.sha256(b).hexdigest()
+          raw=re.sub(r"(?is)<(script|style).*?</\1>"," ",b.decode("utf-8","ignore"))
+          text=re.sub(r"\s+"," ",re.sub(r"(?s)<[^>]+>"," ",raw)).strip()
+          print("task1 source "+SRC[0]+" sha256="+h[:16]+" chars="+str(len(text)),flush=True)
+          rows=[]
+          body1={"model":"scaledown/extract","state":text,"fields":FIELDS,"provider":{"options":{"scaledown":{"threshold":0.5,"top_n":10}}}}
+          data,status,latency,err=dg.post("https://openrouter.ai/api/alpha/extractions",body1,KEY)
+          got,usage={},{}
+          if isinstance(data,dict):
+              usage=data.get("usage") or {}
+              resp=None
+              for k in ("fields","results","answers","extractions","output"):
+                  if isinstance(data.get(k),dict): resp=data[k]; break
+              if resp:
+                  for n,s in resp.items(): got[n]=(s.get("value",s.get("guess",s.get("text",""))) if isinstance(s,dict) else s)
+          r1=dg.base_row("task1","scaledown/extract","legal",dg.measure_tokens(text),SRC[0])
+          r1["status"]=status; r1["latency_s"]=latency; r1["ok"]=status==200; r1["error"]=(err or "")[:300]
+          r1["measured_input_tokens"]=usage.get("input_tokens",""); r1["cost"]=usage.get("cost","")
+          r1["extracted"]=json.dumps(got)[:400]; r1["fields_total"]=len(FIELDS)
+          r1["fields_hit"]=sum(1 for v in got.values() if str(v or "").strip() not in ("","[]"))
+          rows.append(r1)
+          print("task1 step1 extraction "+str(status)+" "+str(r1["fields_hit"])+"/5",flush=True)
+          body2={"model":"perplexity/pplx-decider-flash-v1.3:free","state":text,"questions":{"liability_risk_assessment":{"type":"choice","instructions":"Evaluate the financial liability risk in the contract terms.","criteria":{"low_risk":"Monetary liability is capped at standard limits without uncapped indemnification.","high_risk":"Contract includes uncapped exposure or missing liability caps."}}}}
+          usage2={}
+          data2,status2,latency2,err2=dg.post("https://openrouter.ai/api/alpha/decisions",body2,KEY)
+          ans={}
+          if isinstance(data2,dict):
+              usage2=data2.get("usage") or {}
+              resp=None
+              for k in ("answers","decisions","results","output","choices"):
+                  if isinstance(data2.get(k),dict): resp=data2[k]; break
+              if resp:
+                  for n,s in resp.items(): ans[n]=(s.get("value",s.get("choice",s.get("answer",""))) if isinstance(s,dict) else s)
+          r2=dg.base_row("task1","perplexity/pplx-decider-flash-v1.3:free","legal",dg.measure_tokens(text),SRC[0])
+          r2["status"]=status2; r2["latency_s"]=latency2; r2["ok"]=status2==200; r2["error"]=(err2 or "")[:300]
+          r2["measured_input_tokens"]=usage2.get("input_tokens",""); r2["cost"]=usage2.get("cost","")
+          r2["extracted"]=json.dumps(ans if ans else data2)[:400]
+          r2["fields_total"]=1; r2["fields_hit"]=1 if any(str(v or "").strip() for v in ans.values()) else 0
+          rows.append(r2)
+          print("task1 step2 decisions "+str(status2)+" hit "+str(r2["fields_hit"])+"/1",flush=True)
+          dg.write_rows("gym_results.csv",rows)
+          print("task1 wrote "+str(len(rows))+" rows to gym_results.csv",flush=True)
           PYEOF
           elif [ "$BACKEND" = "unknown_term" ]; then
             python decisions_gym.py unknown_term
