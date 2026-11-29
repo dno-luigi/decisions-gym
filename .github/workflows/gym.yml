@@ -39,8 +39,47 @@ jobs:
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
-          BACKEND="${{ github.event.inputs.backend || 'unknown_term' }}"
-          if [ "$BACKEND" = "unknown_term" ]; then
+          BACKEND="${{ github.event.inputs.backend || 'legal' }}"
+          if [ "$BACKEND" = "legal" ]; then
+            python - <<'PYEOF'
+          import decisions_gym as dg, os, threading, hashlib, re, json
+          KEY=os.environ.get("OPENROUTER_API_KEY","")
+          FIELDS={"contracting_parties":{"type":"list","items":"text","instructions":"Find the full legal names of the contracting parties to this agreement"},"effective_date":{"type":"text","instructions":"Find the effective date of the agreement exactly as written in the document"},"termination_clause":{"type":"text","instructions":"Find the termination provision and quote the termination clause text"},"governing_law":{"type":"text","instructions":"Find the governing law jurisdiction stated in the agreement"},"liability_cap":{"type":"text","instructions":"Find the limitation of liability cap amount; if liability is not capped, answer uncapped"}}
+          SRC=("sec_settlement_exhibit","https://www.sec.gov/Archives/edgar/data/93410/000009341024000007/ex101psusharesettled.htm")
+          MODELS=["scaledown/extract","perplexity/pplx-decider-v1.3:free","perplexity/pplx-decider-flash-v1.3:free"]
+          b=dg.ut_fetch(SRC[1]); h=hashlib.sha256(b).hexdigest()
+          raw=re.sub(r"(?is)<(script|style).*?</\1>"," ",b.decode("utf-8","ignore"))
+          text=re.sub(r"\s+"," ",re.sub(r"(?s)<[^>]+>"," ",raw)).strip()
+          print("legal source "+SRC[0]+" sha256="+h[:16]+" chars="+str(len(text)),flush=True)
+          out={}
+          def call(m):
+              data,status,latency,err=dg.post("https://openrouter.ai/api/alpha/extractions",{"model":m,"state":text,"fields":FIELDS},KEY)
+              got,usage={},{}
+              if isinstance(data,dict):
+                  usage=data.get("usage") or {}
+                  resp=None
+                  for k in ("fields","results","answers","extractions","output"):
+                      if isinstance(data.get(k),dict): resp=data[k]; break
+                  if resp:
+                      for n,s in resp.items(): got[n]=(s.get("value",s.get("guess",s.get("text",""))) if isinstance(s,dict) else s)
+              out[m]=(status,latency,err,usage,got)
+          ts=[threading.Thread(target=call,args=(m,)) for m in MODELS]
+          for t in ts: t.start()
+          for t in ts: t.join()
+          rows=[]
+          for m in MODELS:
+              status,latency,err,usage,got=out.get(m,(-1,0,"no result",{},{}))
+              row=dg.base_row("legal",m,"legal",dg.measure_tokens(text),SRC[0])
+              row["status"]=status; row["latency_s"]=latency; row["ok"]=status==200; row["error"]=(err or "")[:300]
+              row["measured_input_tokens"]=usage.get("input_tokens",""); row["cost"]=usage.get("cost","")
+              row["extracted"]=json.dumps(got)[:400]; row["fields_total"]=len(FIELDS)
+              row["fields_hit"]=sum(1 for v in got.values() if str(v or "").strip() not in ("","[]"))
+              rows.append(row)
+              print("legal "+SRC[0]+" "+m+" "+str(status)+" "+str(row["fields_hit"])+"/5",flush=True)
+          dg.write_rows("gym_results.csv",rows)
+          print("legal step one wrote "+str(len(rows))+" rows to gym_results.csv",flush=True)
+          PYEOF
+          elif [ "$BACKEND" = "unknown_term" ]; then
             python decisions_gym.py unknown_term
           else
             python decisions_gym.py "$BACKEND" "${{ github.event.inputs.sizes || '2000,32000,131072' }}" "${{ github.event.inputs.positions || 'start,end' }}" "${{ github.event.inputs.models || '' }}"
