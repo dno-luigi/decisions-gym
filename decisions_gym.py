@@ -59,7 +59,7 @@ OR_FIELDS = {
               {"effective_date": "2026-03-04", "governing_law": "Delaware",
                "notice_days": 60, "liability_cap": 2500000, "marker_code": "ORANGE-731"}),
  "billing": ({"patient_id": {"type": "text"}, "date_of_service": {"type": "text"},
-              "icd_code": {"type": "text"}, "cpt_codes": {"type": "text"},
+              "icd_code": {"type": "text"}, "cpt_codes": {"type": "list", "items": "text"},
               "total_billed": {"type": "text"}, "payer": {"type": "text"}},
              {"patient_id": "PT-88231", "date_of_service": "2026-11-12",
               "icd_code": "E11.9", "cpt_codes": ["99213", "93000"],
@@ -85,9 +85,13 @@ def grade(got, truth):
     for name, want in truth.items():
         if name not in got:
             continue
-        if isinstance(want, list) and isinstance(got[name], str):
-            got_set = {norm(t) for t in got[name].replace(";", ",").split(",")}
-            hit += got_set == {norm(x) for x in want}
+        if isinstance(want, list):
+            want_set = {norm(x) for x in want}
+            if isinstance(got[name], list):
+                got_set = {norm(x) for x in got[name]}
+            else:
+                got_set = {norm(t) for t in str(got[name]).replace(";", ",").split(",")}
+            hit += got_set == want_set
             continue
         g, w = norm(got[name]), norm(want)
         if isinstance(w, float) and isinstance(g, float):
