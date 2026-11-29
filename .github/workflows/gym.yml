@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       backend:
-        description: "extractions | decisions"
+        description: "unknown_term | extractions | decisions"
         required: false
-        default: "extractions"
+        default: "unknown_term"
       sizes:
         description: "target token sizes, comma separated"
         required: false
@@ -20,13 +20,9 @@ on:
         required: false
         default: "start,end"
       models:
-        description: "comma separated model ids; empty = extractor first, deciders in addition on extraction; deciders on decisions. Type 'discover' once to list the catalog."
+        description: "comma separated model ids; empty = your named picks first, capped at 4"
         required: false
         default: ""
-
-permissions:
-  contents: write
-
 jobs:
   run:
     runs-on: ubuntu-latest
@@ -35,14 +31,22 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install deps
+        run: pip install pypdf
       - name: Run gym
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-        run: python decisions_gym.py "${{ github.event.inputs.backend || 'extractions' }}" "${{ github.event.inputs.sizes || '2000,32000,131072' }}" "${{ github.event.inputs.positions || 'start,end' }}" "${{ github.event.inputs.models || '' }}"
+        run: |
+          BACKEND="${{ github.event.inputs.backend || 'unknown_term' }}"
+          if [ "$BACKEND" = "unknown_term" ]; then
+            python ut_variant.py
+          else
+            python decisions_gym.py "$BACKEND" "${{ github.event.inputs.sizes || '2000,32000,131072' }}" "${{ github.event.inputs.positions || 'start,end' }}" "${{ github.event.inputs.models || '' }}"
+          fi
       - name: Commit results
         run: |
           git config user.name "gym-bot"
           git config user.email "actions@users.noreply.github.com"
-          git pull --rebase --autostash origin main || true
-          git add gym_results.csv || true
+          git pull --rebase --autostash origin main
+          git add gym_results.csv gym_unknown_term.csv || true
           if git diff --cached --quiet; then echo "no result changes"; else git commit -m "gym results $(date -u +%FT%TZ)" && git push; fi
