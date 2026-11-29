@@ -13,8 +13,8 @@ FIELDS = ["timestamp", "backend", "model", "schema_flavor", "target_tokens",
           "status", "error"]
 ROW_EMPTY = {f: "" for f in FIELDS}
 NAMED_EXTRACT = ["scaledown/extract",
-                 "perplexity/pplx-decider-v1.2",
-                 "perplexity/pplx-decider-flash-v1.2"]  # extractor first, deciders in addition, after
+                 "perplexity/pplx-decider-v1.3:free",
+                 "perplexity/pplx-decider-flash-v1.3:free"]  # extractor first, deciders in addition, after
 NAMED_DECISIONS = ["perplexity/pplx-decider-v1.2", "perplexity/pplx-decider-flash-v1.2"]
 
 CONTRACT_VARIANTS = {
