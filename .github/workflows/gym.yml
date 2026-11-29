@@ -1,28 +1,28 @@
 name: decisions-gym
 on:
   push:
+    branches: [main]
     paths-ignore:
       - "gym_results*.csv"
-      - "key_check.txt"
-      - "gym_preflight.txt"
+      - "**.md"
   workflow_dispatch:
     inputs:
       backend:
-        description: "extractions | decisions"
+        description: "extractions | sd-extract | openrouter | all"
+        required: false
         default: "extractions"
       sizes:
-        description: "approx token targets, comma-separated"
+        description: "target token sizes, comma separated"
+        required: false
         default: "2000,32000,131072"
       positions:
-        description: "fact depth in filler: start, end"
+        description: "marker positions, comma separated"
+        required: false
         default: "start,end"
       models:
-        description: "leave empty to run the pinned roster (scaledown/extract, lingdt). Type 'discover' once to list the catalog."
+        description: "comma separated model ids; empty = your named picks first, capped at 4"
+        required: false
         default: ""
-
-permissions:
-  contents: write
-
 jobs:
   run:
     runs-on: ubuntu-latest
@@ -34,19 +34,10 @@ jobs:
       - name: Run gym
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          SCALEDOWN_API_KEY: ${{ secrets.SCALEDOWN_API_KEY }}
-        run: |
-          BACKEND="${{ github.event.inputs.backend }}";   [ -z "$BACKEND" ]   && BACKEND="extractions"
-          SIZES="${{ github.event.inputs.sizes }}";       [ -z "$SIZES" ]     && SIZES="2000,32000,131072"
-          POSITIONS="${{ github.event.inputs.positions }}"; [ -z "$POSITIONS" ] && POSITIONS="start,end"
-          MODELS="${{ github.event.inputs.models }}"
-          echo "gym preflight $(date -u +%Y-%m-%dT%H:%MZ) run=${{ github.run_id }} key_len=${#OPENROUTER_API_KEY} sd_len=${#SCALEDOWN_API_KEY}" >> gym_preflight.txt
-          python3 decisions_gym.py "$BACKEND" "$SIZES" "$POSITIONS" "$MODELS"
+        run: python decisions_gym.py "${{ github.event.inputs.backend || 'extractions' }}" "${{ github.event.inputs.sizes || '2000,32000,131072' }}" "${{ github.event.inputs.positions || 'start,end' }}" "${{ github.event.inputs.models || '' }}"
       - name: Commit results
         run: |
-          git config user.name "decisions-gym"
+          git config user.name "gym-bot"
           git config user.email "actions@users.noreply.github.com"
-          git add gym_results*.csv gym_preflight.txt || true
-          git commit -m "gym run $(date -u +%Y-%m-%dT%H:%MZ)" || echo "no changes"
-          git pull --rebase --autostash origin main || true
-          git push
+          git add gym_results.csv || true
+          if git diff --cached --quiet; then echo "no result changes"; else git commit -m "gym results $(date -u +%FT%TZ)" && git push; fi

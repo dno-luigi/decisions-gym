@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """decisions-gym v3: extraction-first. Default roster is HARD-PINNED to the
-user's named models (scaledown/extract, lingdt). No catalog sweeps.
+user's named models: scaledown/extract on extraction; pplx-decider-v1.2 and -flash-v1.2 on decisions. No catalog sweeps.
 MODELS=discover is the only way the catalog gets listed."""
 import csv, json, os, sys, time, urllib.request, urllib.error
 from datetime import datetime, timezone
@@ -10,7 +10,10 @@ FIELDS = ["timestamp", "backend", "model", "schema_flavor", "target_tokens",
           "extracted", "cost", "latency_s", "truncated", "passes", "ok",
           "status", "error"]
 ROW_EMPTY = {f: "" for f in FIELDS}
-NAMED = ["scaledown/extract", "lingdt"]
+NAMED_EXTRACT = ["scaledown/extract",
+                 "perplexity/pplx-decider-v1.2",
+                 "perplexity/pplx-decider-flash-v1.2"]  # extractor first, deciders in addition, after
+NAMED_DECISIONS = ["perplexity/pplx-decider-v1.2", "perplexity/pplx-decider-flash-v1.2"]
 
 def build_text(kind, n, position):
     if kind == "legal":
@@ -177,7 +180,7 @@ def discover(key):
                 timeout=30) as r:
             return [m["id"] for m in json.loads(r.read().decode())["data"]]
     except Exception:
-        return list(NAMED)
+        return list(NAMED_EXTRACT)
 
 def write_rows(path, rows):
     header = ",".join(FIELDS)
@@ -200,8 +203,12 @@ def main():
     sizes = [int(x) for x in (sys.argv[2] if len(sys.argv) > 2 else "2000,32000,131072").split(",")]
     positions = (sys.argv[3] if len(sys.argv) > 3 else "start,end").split(",")
     models_arg = sys.argv[4] if len(sys.argv) > 4 else ""
-    roster = ([m.strip() for m in models_arg.split(",") if m.strip()]
-              or discover(key) if models_arg == "discover" else list(NAMED))
+    if models_arg == "discover":
+        roster = discover(key)
+    elif models_arg:
+        roster = [m.strip() for m in models_arg.split(",") if m.strip()]
+    else:
+        roster = list(NAMED_DECISIONS if backend == "decisions" else NAMED_EXTRACT)
     rows = []
     for model in roster:
         for target in sizes:
