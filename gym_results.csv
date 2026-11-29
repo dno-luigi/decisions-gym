@@ -71,3 +71,35 @@ timestamp,backend,model,target_tokens,position,measured_input_tokens,p_yes,confi
 2026-11-29T00:28:13.250784+00:00,openrouter,typesafe/jev-1.14,200000,start,109687,0.87,,0.004606854,1.14,True,200,
 2026-11-29T00:28:15.552212+00:00,openrouter,typesafe/jev-1.14,200000,middle,109689,0.88,,0.004606938,1.3,True,200,
 2026-11-29T00:28:17.861851+00:00,openrouter,typesafe/jev-1.14,200000,end,109688,0.87,,0.004606896,1.31,True,200,
+2026-11-29T00:37:27.505328+00:00,openrouter,typesafe/jev-1.14,2000,start,1673,0.84,,7.0266e-05,,,0.23,True,200,
+2026-11-29T00:37:28.412550+00:00,openrouter,cloudflare/clef-flash,2000,start,1543,0.9325,,2.9317e-05,,,0.31,True,200,
+2026-11-29T00:37:29.053865+00:00,openrouter,inception/mercury-decide,2000,start,,,,,,,0.04,False,404,"{""error"":{""message"":""No endpoints found for inception/mercury-decide."",""code"":404},""user_id"":""user_3MV82zCbcM19r9Vse0HSYJQRE5a""}"
+2026-11-29T00:37:29.980150+00:00,openrouter,liquid/d1.2,2000,start,1499,0.9776534506831253,,2.998e-05,,,0.33,True,200,
+2026-11-29T00:37:30.847306+00:00,openrouter,baseten/groundhog-1,2000,start,1505,0.9875683491468141,,5.2675e-05,,,0.27,True,200,
+2026-11-29T00:37:31.747314+00:00,openrouter,baseten/bison-1,2000,start,1505,0.9706877692486436,,0.0001505,,,0.3,True,200,
+2026-11-29T00:37:33.229055+00:00,openrouter,antdigital/lingdt-decision-fast-1.0:free,2000,start,1420,0.9999,,0,,,0.88,True,200,
+,sd-extract,extract,2000,start,,,,,,,,,,SKIPPED: no SCALEDOWN_API_KEY
+2026-11-29T00:37:33.976718+00:00,openrouter,typesafe/jev-1.14,2000,end,1674,0.91,,7.0308e-05,,,0.15,True,200,
+2026-11-29T00:37:34.880566+00:00,openrouter,cloudflare/clef-flash,2000,end,1544,0.8311,,2.9336e-05,,,0.3,True,200,
+2026-11-29T00:37:35.520731+00:00,openrouter,inception/mercury-decide,2000,end,,,,,,,0.04,False,404,"{""error"":{""message"":""No endpoints found for inception/mercury-decide."",""code"":404},""user_id"":""user_3MV82zCbcM19r9Vse0HSYJQRE5a""}"
+2026-11-29T00:37:36.458754+00:00,openrouter,liquid/d1.2,2000,end,1499,0.9927291218107948,,2.998e-05,,,0.34,True,200,
+2026-11-29T00:37:37.343202+00:00,openrouter,baseten/groundhog-1,2000,end,1506,0.9525741268224334,,5.271e-05,,,0.28,True,200,
+2026-11-29T00:37:38.249482+00:00,openrouter,baseten/bison-1,2000,end,1506,0.9770226300899744,,0.0001506,,,0.31,True,200,
+2026-11-29T00:37:39.802029+00:00,openrouter,antdigital/lingdt-decision-fast-1.0:free,2000,end,1421,0.9879,,0,,,0.95,True,200,
+,sd-extract,extract,2000,end,,,,,,,,,,SKIPPED: no SCALEDOWN_API_KEY
+2026-11-29T00:37:41.387137+00:00,openrouter,typesafe/jev-1.14,131072,start,90852,0.87,,0.003815784,,,0.98,True,200,
+2026-11-29T00:37:42.217178+00:00,openrouter,cloudflare/clef-flash,131072,start,,,,,,,0.23,False,413,"{""error"":{""message"":""HTTP 413: {\""errors\"":[{\""message\"":\""AiError: Ai: The estimated number of input and maximum output tokens (157327) exceeded this model context window limit (24576). (e12231ae-37a8-42cf-ba42-194c22069865)\"",\""code\"":5021}],\""success\"":false,\""result\"":{},\""messages\"":[]}"",""code"""
+2026-11-29T00:37:42.899557+00:00,openrouter,inception/mercury-decide,131072,start,,,,,,,0.08,False,404,"{""error"":{""message"":""No endpoints found for inception/mercury-decide."",""code"":404},""user_id"":""user_3MV82zCbcM19r9Vse0HSYJQRE5a""}"
+2026-11-29T00:37:43.858144+00:00,openrouter,liquid/d1.2,131072,start,,,,,,,0.36,False,422,"{""error"":{""message"":""HTTP 422: {\""error\"":{\""message\"":\""The prompt for question `marker` is over the model's input limit of 65536 tokens, images included, or 250000 bytes of text.\"",\""type\"":\""invalid_request_error\"",\""param\"":\""questions.marker\"",\""code\"":null}}"",""code"":422}}"
+2026-11-29T00:37:44.745810+00:00,openrouter,baseten/groundhog-1,131072,start,,,,,,,0.29,False,429,"{""error"":{""message"":""HTTP 429: {\""error\"":\""Rate limit exceeded\""}"",""code"":429}}"
+2026-11-29T00:37:50.505385+00:00,openrouter,baseten/bison-1,131072,start,90683,0.9399133498259924,,0.0090683,,,5.16,True,200,
+2026-11-29T00:37:53.425573+00:00,openrouter,antdigital/lingdt-decision-fast-1.0:free,131072,start,,,,,,,2.32,False,422,"{""error"":{""message"":""HTTP 422: {\""error\"":{\""message\"":\""Invalid request parameters. Please verify your input and try again.\"",\""type\"":\""InvalidParameter\"",\""code\"":\""InvalidParameter\""},\""trace_id\"":\""4d51ac6de1cdab6bc8560f89da8abf4f\"",\""request_id\"":\""7a8a5a69-8615-4cc2-a5b0-1f39c2cea70d\""}"",""cod"
+,sd-extract,extract,131072,start,,,,,,,,,,SKIPPED: no SCALEDOWN_API_KEY
+2026-11-29T00:37:54.986933+00:00,openrouter,typesafe/jev-1.14,131072,end,90853,0.88,,0.003815826,,,0.96,True,200,
+2026-11-29T00:37:55.780501+00:00,openrouter,cloudflare/clef-flash,131072,end,,,,,,,0.19,False,413,"{""error"":{""message"":""HTTP 413: {\""errors\"":[{\""message\"":\""AiError: Ai: The estimated number of input and maximum output tokens (157327) exceeded this model context window limit (24576). (1ad42fe8-eddc-4fff-9977-401d8f29b160)\"",\""code\"":5021}],\""success\"":false,\""result\"":{},\""messages\"":[]}"",""code"""
+2026-11-29T00:37:56.466028+00:00,openrouter,inception/mercury-decide,131072,end,,,,,,,0.08,False,404,"{""error"":{""message"":""No endpoints found for inception/mercury-decide."",""code"":404},""user_id"":""user_3MV82zCbcM19r9Vse0HSYJQRE5a""}"
+2026-11-29T00:37:57.351357+00:00,openrouter,liquid/d1.2,131072,end,,,,,,,0.28,False,422,"{""error"":{""message"":""HTTP 422: {\""error\"":{\""message\"":\""The prompt for question `marker` is over the model's input limit of 65536 tokens, images included, or 250000 bytes of text.\"",\""type\"":\""invalid_request_error\"",\""param\"":\""questions.marker\"",\""code\"":null}}"",""code"":422}}"
+2026-11-29T00:37:59.786785+00:00,openrouter,baseten/groundhog-1,131072,end,90684,0.7981867777396212,,0.00317394,,,1.83,True,200,
+2026-11-29T00:38:05.379046+00:00,openrouter,baseten/bison-1,131072,end,90684,0.9241418199787566,,0.0090684,,,4.99,True,200,
+2026-11-29T00:38:07.883630+00:00,openrouter,antdigital/lingdt-decision-fast-1.0:free,131072,end,,,,,,,1.9,False,422,"{""error"":{""message"":""HTTP 422: {\""error\"":{\""message\"":\""Invalid request parameters. Please verify your input and try again.\"",\""type\"":\""InvalidParameter\"",\""code\"":\""InvalidParameter\""},\""trace_id\"":\""5fc3d7ecb0d7c66a1d9a9274bc0bf02f\"",\""request_id\"":\""022b1339-8223-440b-be6f-0258328a539b\""}"",""cod"
+,sd-extract,extract,131072,end,,,,,,,,,,SKIPPED: no SCALEDOWN_API_KEY
