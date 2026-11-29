@@ -1,4 +1,6 @@
 name: decisions-gym
+permissions:
+  contents: write
 on:
   push:
     branches: [main]
@@ -47,6 +49,13 @@ jobs:
         run: |
           git config user.name "gym-bot"
           git config user.email "actions@users.noreply.github.com"
-          git pull --rebase --autostash origin main
+          echo "--- fetch/rebase ---"
+          git pull --rebase --autostash origin main || echo "pull/rebase failed, continuing"
           git add gym_results.csv gym_unknown_term.csv || true
-          if git diff --cached --quiet; then echo "no result changes"; else git commit -m "gym results $(date -u +%FT%TZ)" && git push; fi
+          if git diff --cached --quiet; then
+            echo "no result changes"
+          else
+            git commit -m "gym results $(date -u +%FT%TZ)"
+          fi
+          echo "--- push ---"
+          git push origin HEAD:main || (sleep 5 && git pull --rebase --autostash origin main && git push origin HEAD:main)
