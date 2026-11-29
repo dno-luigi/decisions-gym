@@ -46,9 +46,10 @@ def build_state(approx_tokens: int, position: str) -> str:
     return filler[:cut] + marker + filler[cut:]
 
 def post(url: str, body: dict, key: str, auth_header: str, timeout: int = 180):
+    value = f"Bearer {key}" if auth_header.lower() == "authorization" else key
     req = urllib.request.Request(
         url, data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json", auth_header: key})
+        headers={"Content-Type": "application/json", auth_header: value})
     t0 = time.time()
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
