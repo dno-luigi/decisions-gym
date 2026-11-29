@@ -39,7 +39,7 @@ jobs:
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
-          BACKEND="${{ github.event.inputs.backend || 'legal' }}"
+          BACKEND="${{ github.event.inputs.backend || 'decisions' }}"
           if [ "$BACKEND" = "legal" ]; then
             python - <<'PYEOF'
           import decisions_gym as dg, os, threading, hashlib, re, json
@@ -82,7 +82,7 @@ jobs:
           elif [ "$BACKEND" = "unknown_term" ]; then
             python decisions_gym.py unknown_term
           else
-            python decisions_gym.py "$BACKEND" "${{ github.event.inputs.sizes || '2000,32000,131072' }}" "${{ github.event.inputs.positions || 'start,end' }}" "${{ github.event.inputs.models || '' }}"
+            python decisions_gym.py "$BACKEND" "${{ github.event.inputs.sizes || '2000,32000,131072' }}" "${{ github.event.inputs.positions || 'start,end' }}" "${{ github.event.inputs.models || 'perplexity/pplx-decider-flash-v1.3:free' }}"
           fi
       - name: Commit results
         run: |
