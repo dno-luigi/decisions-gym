@@ -1,0 +1,42 @@
+name: key-check
+on:
+  push:
+    paths-ignore:
+      - "key_check.txt"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe decisions API
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          if [ -z "$OPENROUTER_API_KEY" ]; then
+            RESULT="MISSING: secret not set on this repo"
+          else
+            CODE=$(curl -s -o /tmp/resp.json -w "%{http_code}" https://openrouter.ai/api/alpha/decisions \
+              -H "Authorization: Bearer $OPENROUTER_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"model":"typesafe/jev-1.14","state":"The marker ORANGE-731 is here.","questions":{"marker":{"type":"noul","instructions":"Is the exact marker ORANGE-731 present in the state?"}}}')
+            if [ "$CODE" = "200" ]; then
+              P=$(python3 -c "import json;d=json.load(open('/tmp/resp.json'));print(d['answers']['marker']['noul'])")
+              RESULT="WORKS: decisions API answered, p_yes=$P"
+            else
+              RESULT="FAILED: HTTP $CODE $(head -c 200 /tmp/resp.json)"
+            fi
+          fi
+          echo "key-check $(date -u +%Y-%m-%dT%H:%MZ) $RESULT" > key_check.txt
+          cat key_check.txt
+      - name: Commit result
+        run: |
+          git config user.name "decisions-gym"
+          git config user.email "actions@users.noreply.github.com"
+          git add key_check.txt
+          git commit -m "key check $(date -u +%Y-%m-%dT%H:%MZ)" || echo "no changes"
+          git push
