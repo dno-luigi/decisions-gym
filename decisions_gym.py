@@ -50,14 +50,14 @@ def build_text(kind, n, position):
     return filler + fact
 
 OR_FIELDS = {
- "contract": ({"effective_date": {"type": "date"}, "governing_law": {"type": "text"},
-               "notice_days": {"type": "number"}, "liability_cap": {"type": "number"},
+ "contract": ({"effective_date": {"type": "text"}, "governing_law": {"type": "text"},
+               "notice_days": {"type": "text"}, "liability_cap": {"type": "text"},
                "marker_code": {"type": "text"}},
               {"effective_date": "2026-03-04", "governing_law": "Delaware",
                "notice_days": 60, "liability_cap": 2500000, "marker_code": "ORANGE-731"}),
- "billing": ({"patient_id": {"type": "text"}, "date_of_service": {"type": "date"},
-              "icd_code": {"type": "text"}, "cpt_codes": {"type": "list"},
-              "total_billed": {"type": "number"}, "payer": {"type": "text"}},
+ "billing": ({"patient_id": {"type": "text"}, "date_of_service": {"type": "text"},
+              "icd_code": {"type": "text"}, "cpt_codes": {"type": "text"},
+              "total_billed": {"type": "text"}, "payer": {"type": "text"}},
              {"patient_id": "PT-88231", "date_of_service": "2026-11-12",
               "icd_code": "E11.9", "cpt_codes": ["99213", "93000"],
               "total_billed": 1240.50, "payer": "Aetna"}),
@@ -82,11 +82,13 @@ def grade(got, truth):
     for name, want in truth.items():
         if name not in got:
             continue
+        if isinstance(want, list) and isinstance(got[name], str):
+            got_set = {norm(t) for t in got[name].replace(";", ",").split(",")}
+            hit += got_set == {norm(x) for x in want}
+            continue
         g, w = norm(got[name]), norm(want)
         if isinstance(w, float) and isinstance(g, float):
             hit += abs(g - w) < 0.02
-        elif isinstance(w, set) and isinstance(g, set):
-            hit += g == w
         else:
             hit += str(g) == str(w)
     return total, hit
