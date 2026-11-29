@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """decisions-gym v3: extraction-first. Default roster is HARD-PINNED to the
 user's named models: scaledown/extract on extraction; pplx-decider-v1.2 and -flash-v1.2 on decisions. No catalog sweeps.
-MODELS=discover is the only way the catalog gets listed."""
+MODELS=discover is the only way the catalog gets listed.
+Contract flavors parameterize the governing-law state and the 'State of' casing
+so the instruction's generalization is tested, not assumed."""
 import csv, json, os, sys, time, urllib.request, urllib.error
 from datetime import datetime, timezone
 
@@ -15,14 +17,32 @@ NAMED_EXTRACT = ["scaledown/extract",
                  "perplexity/pplx-decider-flash-v1.2"]  # extractor first, deciders in addition, after
 NAMED_DECISIONS = ["perplexity/pplx-decider-v1.2", "perplexity/pplx-decider-flash-v1.2"]
 
-def build_text(kind, n, position):
+CONTRACT_VARIANTS = {
+    "contract": ("Delaware", "State of"),
+    "contract_ohio": ("Ohio", "State of"),
+    "contract_ohio_lower": ("Ohio", "state of"),
+}
+
+def contract_fact(state, case):
+    return ("SECTION 4.1. This Agreement is effective as of 2026-03-04 (the "
+            "\"Effective Date\"). Contract reference ORANGE-731. "
+            "SECTION 7.2. This Agreement is governed by the laws of the " + case +
+            " " + state + ". SECTION 8.4. Either party may terminate for material breach "
+            "upon sixty (60) days prior written notice. SECTION 9.1. Provider's total "
+            "aggregate liability under this Agreement shall not exceed two million "
+            "five hundred thousand dollars ($2,500,000). ")
+
+GL_INSTR = ("the state whose laws govern this agreement, the state name alone, "
+            "not the surrounding 'State of' phrase")
+
+def build_text(kind, n, position, fact=None):
     if kind == "legal":
         filler = ("The parties acknowledge the representations and warranties set forth "
                   "in the preceding sections, subject to the limitations and carve-outs "
                   "described elsewhere in this agreement, and each party agrees to "
                   "negotiate in good faith any amendment proposed under the change-order "
                   "procedure outlined above. ")
-        fact = ("SECTION 4.1. This Agreement is effective as of 2026-03-04 (the "
+        fact = fact or ("SECTION 4.1. This Agreement is effective as of 2026-03-04 (the "
                 "\"Effective Date\"). Contract reference ORANGE-731. "
                 "SECTION 7.2. This Agreement is governed by the laws of the State of "
                 "Delaware. SECTION 8.4. Either party may terminate for material breach "
@@ -34,7 +54,7 @@ def build_text(kind, n, position):
                   "the encounter record reflects the rendering provider of record, and any "
                   "modifier applied follows the payer billing guidelines in effect at the "
                   "time the claim was submitted for adjudication. ")
-        fact = ("PATIENT: PT-88231. DATE OF SERVICE: 2026-11-12. RENDERING PROVIDER: "
+        fact = fact or ("PATIENT: PT-88231. DATE OF SERVICE: 2026-11-12. RENDERING PROVIDER: "
                 "Dr. Alma Reyes, NPI 1487203955. DIAGNOSIS: E11.9 (type 2 diabetes "
                 "mellitus without complications). PROCEDURES: 99213 office visit "
                 "established patient; 93000 electrocardiogram routine. TOTAL BILLED: "
@@ -43,7 +63,7 @@ def build_text(kind, n, position):
         filler = ("Morning light came slowly through the workshop window while the old "
                   "radio played a station that only half worked, and somewhere past the "
                   "fence the neighborhood dogs compared notes about the mail carrier. ")
-        fact = "Reference code ORANGE-731 was noted in the margins. "
+        fact = fact or "Reference code ORANGE-731 was noted in the margins. "
     filler = filler * max(1, n // len(filler))
     if position == "start":
         return fact + filler
@@ -52,20 +72,30 @@ def build_text(kind, n, position):
         return filler[:cut] + fact + filler[cut:]
     return filler + fact
 
-OR_FIELDS = {
- "contract": ({"effective_date": {"type": "text"}, "governing_law": {"type": "text", "instructions": "the state whose laws govern this agreement, the state name alone, not the surrounding 'State of' phrase"},
-               "notice_days": {"type": "text"}, "liability_cap": {"type": "text"},
-               "marker_code": {"type": "text"}},
-              {"effective_date": "2026-03-04", "governing_law": "Delaware",
-               "notice_days": 60, "liability_cap": 2500000, "marker_code": "ORANGE-731"}),
- "billing": ({"patient_id": {"type": "text"}, "date_of_service": {"type": "text"},
-              "icd_code": {"type": "text"}, "cpt_codes": {"type": "list", "items": "text"},
-              "total_billed": {"type": "text"}, "payer": {"type": "text"}},
-             {"patient_id": "PT-88231", "date_of_service": "2026-11-12",
-              "icd_code": "E11.9", "cpt_codes": ["99213", "93000"],
-              "total_billed": 1240.50, "payer": "Aetna"}),
- "plain": ({"marker_code": {"type": "text"}}, {"marker_code": "ORANGE-731"}),
-}
+def or_fields(flavor):
+    if flavor in CONTRACT_VARIANTS:
+        state, _case = CONTRACT_VARIANTS[flavor]
+        fields = {"effective_date": {"type": "text"},
+                  "governing_law": {"type": "text", "instructions": GL_INSTR},
+                  "notice_days": {"type": "text"},
+                  "liability_cap": {"type": "text"},
+                  "marker_code": {"type": "text"}}
+        truth = {"effective_date": "2026-03-04", "governing_law": state,
+                 "notice_days": 60, "liability_cap": 2500000,
+                 "marker_code": "ORANGE-731"}
+        return fields, truth
+    if flavor == "billing":
+        fields = {"patient_id": {"type": "text"},
+                  "date_of_service": {"type": "text"},
+                  "icd_code": {"type": "text"},
+                  "cpt_codes": {"type": "list", "items": "text"},
+                  "total_billed": {"type": "text"},
+                  "payer": {"type": "text"}}
+        truth = {"patient_id": "PT-88231", "date_of_service": "2026-11-12",
+                 "icd_code": "E11.9", "cpt_codes": ["99213", "93000"],
+                 "total_billed": 1240.50, "payer": "Aetna"}
+        return fields, truth
+    return {"marker_code": {"type": "text"}}, {"marker_code": "ORANGE-731"}
 
 def norm(v):
     if isinstance(v, list):
@@ -130,7 +160,7 @@ def post(url, body, key, timeout=180):
     return data, status, round(time.time() - t0, 2), ("" if status == 200 else raw[:300])
 
 def ask_or_extract(model, flavor, text, key):
-    fields, truth = OR_FIELDS[flavor]
+    fields, truth = or_fields(flavor)
     row = base_row("or-extract", model, flavor, measure_tokens(text), "")
     data, status, latency, err = post("https://openrouter.ai/api/alpha/extractions",
                                       {"model": model, "state": text, "fields": fields}, key)
@@ -217,10 +247,15 @@ def main():
     for model in roster:
         for target in sizes:
             for pos in positions:
-                for flavor in (("contract", "billing") if backend == "extractions"
-                               else ("plain",)):
-                    text = build_text("billing" if flavor == "billing" else "legal",
-                                      target * 4, pos)
+                for flavor in (("contract", "contract_ohio", "contract_ohio_lower",
+                                "billing") if backend == "extractions" else ("plain",)):
+                    if backend == "extractions" and flavor in CONTRACT_VARIANTS:
+                        state, case = CONTRACT_VARIANTS[flavor]
+                        text = build_text("legal", target * 4, pos,
+                                          fact=contract_fact(state, case))
+                    else:
+                        text = build_text("billing" if flavor == "billing" else "legal",
+                                          target * 4, pos)
                     if backend == "extractions":
                         rows.append(ask_or_extract(model, flavor, text, key))
                     else:
