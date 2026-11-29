@@ -8,17 +8,20 @@ on:
   workflow_dispatch:
     inputs:
       backend:
-        description: "openrouter | scaledown | both"
-        default: "openrouter"
+        description: "openrouter | sd-extract | all"
+        default: "all"
       model:
-        description: "OpenRouter decision model id(s), comma-separated"
-        default: "typesafe/jev-1.14"
+        description: "force decision model id(s), comma-separated (empty = auto roster)"
+        default: ""
       sizes:
         description: "approx token targets, comma-separated"
-        default: "1000,8000,32000,70000,131072,200000"
+        default: "2000,131072"
       positions:
         description: "marker depth: start, middle, end"
-        default: "start,middle,end"
+        default: "start,end"
+      max_input_price:
+        description: "skip roster models above this USD/M input"
+        default: "0.25"
 
 permissions:
   contents: write
@@ -38,11 +41,13 @@ jobs:
           OR_VAR_PROBE: ${{ vars.OPENROUTER_API_KEY }}
         run: |
           SIZES="${{ github.event.inputs.sizes }}"
-          if [ -z "$SIZES" ]; then SIZES="1000,8000,32000,70000,131072,200000"; fi
+          if [ -z "$SIZES" ]; then SIZES="2000,131072"; fi
           POSITIONS="${{ github.event.inputs.positions }}"
-          if [ -z "$POSITIONS" ]; then POSITIONS="start,middle,end"; fi
+          if [ -z "$POSITIONS" ]; then POSITIONS="start,end"; fi
           BACKEND="${{ github.event.inputs.backend }}"
-          if [ -z "$BACKEND" ]; then BACKEND="openrouter"; fi
+          if [ -z "$BACKEND" ]; then BACKEND="all"; fi
+          MAXP="${{ github.event.inputs.max_input_price }}"
+          if [ -z "$MAXP" ]; then MAXP="0.25"; fi
           echo "gym preflight $(date -u +%Y-%m-%dT%H:%MZ) run=${{ github.run_id }} secret_len=${#OPENROUTER_API_KEY} var_len=${#OR_VAR_PROBE} prefix=$(printf '%s' "$OPENROUTER_API_KEY" | cut -c1-6)" >> gym_preflight.txt
           ARGS=""
           for m in $(echo "${{ github.event.inputs.model }}" | tr ',' ' '); do
@@ -50,6 +55,7 @@ jobs:
           done
           python3 decisions_gym.py \
             --backend "$BACKEND" \
+            --max-input-price "$MAXP" \
             --sizes "$SIZES" \
             --positions "$POSITIONS" $ARGS
       - name: Commit results

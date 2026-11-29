@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
 """
-decisions_gym.py - staged context / marker-position tester for decision APIs.
+decisions_gym.py - staged context / marker tester for decision + extraction APIs.
 
 Backends:
-  openrouter  POST https://openrouter.ai/api/alpha/decisions   (Jev-style)
-  scaledown   POST https://api.scaledown.xyz/v1/scaledown      (same Jev shape)
+  openrouter  POST https://openrouter.ai/api/alpha/decisions    (Jev-style decisions)
+  sd-extract  POST https://api.scaledown.xyz/v1/chat/completions, model "extract"
+  all         both
 
-Experiment design (per the Decisions docs):
+Roster: with --roster auto (default), the openrouter backend fetches OpenRouter's
+public model catalog and keeps every decision model priced at or under
+--max-input-price USD per million input tokens, so the gym always plays with the
+live roster (Perplexity, Clef, Mercury, Baseten, LingDT, ...). Fallback roster
+below is used if the catalog can't be read.
+
+Experiment design:
   - grow the measured input in stages
   - park a known marker (ORANGE-731) at a chosen depth
-  - ask the SAME noul question every run
-  - record usage.input_tokens, the answer probability, and any error
-
-Usage:
-  export OPENROUTER_API_KEY=sk-or-...        # for the openrouter backend
-  export SCALEDOWN_API_KEY=...               # optional, for the scaledown backend
-  python3 decisions_gym.py                          # defaults, openrouter
-  python3 decisions_gym.py --model typesafe/jev-1.14
-  python3 decisions_gym.py --backend both --positions end,middle
-  python3 decisions_gym.py --dry-run                # no API calls, prints sizes
+  - ask the SAME question every run; record measured tokens, answer, cost, error
+  - decisions: noul "is the marker present?" -> p_yes
+  - sd-extract: JSON schema asks for the marker string -> graded right/wrong
 
 Results append to gym_results.csv (one row per run).
 """
@@ -28,14 +28,23 @@ from datetime import datetime, timezone
 MARKER = "ORANGE-731"
 FILLER = ("The file includes routine administrative findings, scheduling notes, "
           "attachments, and procedural language repeated across sections. ")
+DEFAULT_ROSTER = [
+    "typesafe/jev-1.14",
+    "cloudflare/clef-flash",
+    "inception/mercury-decide",
+    "liquid/d1.2",
+    "baseten/groundhog-1",
+    "baseten/bison-1",
+    "antdigital/lingdt-decision-fast-1.0:free",
+]
 FIELDS = ["timestamp", "backend", "model", "target_tokens", "position",
           "measured_input_tokens", "p_yes", "confidence", "cost",
-          "latency_s", "ok", "status", "error"]
+          "extracted", "hit", "latency_s", "ok", "status", "error"]
 ROW_EMPTY = {f: "" for f in FIELDS}
 
 def build_state(approx_tokens: int, position: str) -> str:
-    """Filler text sized to ~approx_tokens, with the marker parked at a depth."""
-    target_chars = int(approx_tokens * 3.8)          # rough; measured tokens logged anyway
+    """Filler text sized to ~approx_tokens, marker parked at a depth."""
+    target_chars = int(approx_tokens * 4.8)   # raised from 3.8: measured filler runs ~2.2 chars/token
     filler = (FILLER * (target_chars // len(FILLER) + 1))[:target_chars]
     marker = f" [MARKER {MARKER}] "
     if position == "start":
@@ -60,21 +69,54 @@ def post(url: str, body: dict, key: str, auth_header: str, timeout: int = 180):
     except Exception as e:
         return None, "", round(time.time() - t0, 2), str(e)[:300]
 
-def ask_openrouter(model: str, text: str, key: str, row: dict) -> dict:
+def get_roster(max_price: float):
+    """Live decision-model roster from OpenRouter's public catalog, price-filtered."""
+    try:
+        req = urllib.request.Request("https://openrouter.ai/api/v1/models",
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            data = json.loads(r.read()).get("data", [])
+    except Exception as e:
+        print(f"roster fetch failed ({str(e)[:80]}); using fallback roster")
+        return list(DEFAULT_ROSTER), []
+    roster, skipped = [], []
+    for m in data:
+        mods = m.get("output_modalities") \
+            or (m.get("architecture") or {}).get("output_modalities") or []
+        if "decisions" not in mods:
+            continue
+        try:
+            ppm = float((m.get("pricing") or {}).get("prompt") or 0) * 1_000_000
+        except (TypeError, ValueError):
+            ppm = 0.0
+        if ppm > max_price:
+            skipped.append(f"{m['id']} (${ppm:.2f}/M)")
+        else:
+            roster.append(m["id"])
+    if not roster:
+        print("no decision models found in catalog; using fallback roster")
+        return list(DEFAULT_ROSTER), skipped
+    return roster, skipped
+
+EXTRACT_SCHEMA = {
+    "name": "marker_extraction",
+    "strict": True,
+    "schema": {"type": "object",
+               "properties": {"marker": {"type": "string",
+                              "description": f"The marker code appearing in the text "
+                                             f"(format like {MARKER}); write NONE if none appears"}},
+               "required": ["marker"], "additionalProperties": False},
+}
+
+def ask_decision(model: str, text: str, key: str, row: dict) -> dict:
     body = {"model": model, "state": text,
             "questions": {"marker": {"type": "noul",
                                      "instructions": f"Is the exact marker {MARKER} present in the state?"}}}
-    data, status, latency, err = post("https://openrouter.ai/api/alpha/decisions", body, key, "Authorization")
-    return harvest(data, status, latency, err, row)
+    data, status, latency, err = post("https://openrouter.ai/api/alpha/decisions",
+                                      body, key, "Authorization")
+    return harvest_decision(data, status, latency, err, row)
 
-def ask_scaledown(text: str, key: str, row: dict) -> dict:
-    body = {"model": "classify-1", "state": {"text": text},
-            "questions": {"marker": {"type": "noul",
-                                     "instructions": f"Is the exact marker {MARKER} present in the state?"}}}
-    data, status, latency, err = post("https://api.scaledown.xyz/v1/scaledown", body, key, "x-api-key")
-    return harvest(data, status, latency, err, row)
-
-def harvest(data, status, latency, err, row: dict) -> dict:
+def harvest_decision(data, status, latency, err, row: dict) -> dict:
     row["timestamp"] = datetime.now(timezone.utc).isoformat()
     row.update(status=status, latency_s=latency, ok=status == 200, error=err)
     if data:
@@ -86,20 +128,45 @@ def harvest(data, status, latency, err, row: dict) -> dict:
                    confidence=ans.get("confidence", ""))
     return row
 
+def ask_sd_extract(text: str, key: str, row: dict) -> dict:
+    body = {"model": "extract",
+            "messages": [{"role": "user", "content": text}],
+            "response_format": {"type": "json_schema", "json_schema": EXTRACT_SCHEMA}}
+    data, status, latency, err = post("https://api.scaledown.xyz/v1/chat/completions",
+                                      body, key, "x-api-key")
+    return harvest_extract(data, status, latency, err, row)
+
+def harvest_extract(data, status, latency, err, row: dict) -> dict:
+    row["timestamp"] = datetime.now(timezone.utc).isoformat()
+    row.update(status=status, latency_s=latency, ok=status == 200, error=err)
+    if data:
+        try:
+            content = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
+            val = json.loads(content).get("marker", "")
+        except Exception:
+            val = ""
+        usage = data.get("usage") or {}
+        row.update(measured_input_tokens=usage.get("prompt_tokens", ""),
+                   extracted=val, hit=(str(val).strip().upper() == MARKER),
+                   cost=usage.get("cost", ""))
+    return row
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--backend", default="openrouter", choices=["openrouter", "scaledown", "both"])
+    ap.add_argument("--backend", default="all", choices=["openrouter", "sd-extract", "all"])
     ap.add_argument("--model", action="append", default=[],
-                    help="OpenRouter decision model id; repeatable. Default: typesafe/jev-1.14")
+                    help="force specific decision model ids; repeatable (overrides roster)")
+    ap.add_argument("--roster", default="auto", choices=["auto", "fallback"])
+    ap.add_argument("--max-input-price", type=float, default=0.25,
+                    help="skip roster models above this USD per million input tokens")
     ap.add_argument("--sizes", default="1000,8000,32000,70000,131072,200000",
                     help="approx token targets, comma-separated")
     ap.add_argument("--positions", default="start,middle,end")
     ap.add_argument("--out", default="gym_results.csv")
-    ap.add_argument("--sleep", type=float, default=1.0, help="seconds between runs")
+    ap.add_argument("--sleep", type=float, default=0.6, help="seconds between calls")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
-    models = args.model or ["typesafe/jev-1.14"]
     sizes = [int(s) for s in args.sizes.split(",")]
     positions = [p.strip() for p in args.positions.split(",")]
     or_key = os.environ.get("OPENROUTER_API_KEY", "")
@@ -108,29 +175,45 @@ def main():
     if args.dry_run:
         for s in sizes:
             for p in positions:
-                t = build_state(s, p)
-                print(f"target={s:>7} pos={p:<6} chars={len(t):>7}")
+                print(f"target={s:>7} pos={p:<6} chars={len(build_state(s, p)):>7}")
         return
+
+    skipped = []
+    if args.model:
+        roster = list(args.model)
+    elif args.roster == "auto":
+        roster, skipped = get_roster(args.max_input_price)
+    else:
+        roster, skipped = list(DEFAULT_ROSTER), []
+    print(f"decision roster ({len(roster)}): {', '.join(roster)}")
+    if skipped:
+        print(f"skipped over the price cap: {', '.join(skipped)}")
 
     runs = []
     for s in sizes:
         for p in positions:
             text = build_state(s, p)
-            if args.backend in ("openrouter", "both"):
-                for m in models:
-                    if not or_key:
-                        sys.exit("Set OPENROUTER_API_KEY (or use --dry-run).")
-                    runs.append(ask_openrouter(m, text, or_key,
-                                {**ROW_EMPTY, "backend": "openrouter", "model": m,
+            if args.backend in ("openrouter", "all"):
+                if not or_key:
+                    runs.append({**ROW_EMPTY, "backend": "openrouter", "model": "(roster)",
+                                 "target_tokens": s, "position": p,
+                                 "error": "SKIPPED: no OPENROUTER_API_KEY"})
+                else:
+                    for m in roster:
+                        runs.append(ask_decision(m, text, or_key,
+                                    {**ROW_EMPTY, "backend": "openrouter", "model": m,
+                                     "target_tokens": s, "position": p}))
+                        time.sleep(args.sleep)
+            if args.backend in ("sd-extract", "all"):
+                if not sd_key:
+                    runs.append({**ROW_EMPTY, "backend": "sd-extract", "model": "extract",
+                                 "target_tokens": s, "position": p,
+                                 "error": "SKIPPED: no SCALEDOWN_API_KEY"})
+                else:
+                    runs.append(ask_sd_extract(text, sd_key,
+                                {**ROW_EMPTY, "backend": "sd-extract", "model": "extract",
                                  "target_tokens": s, "position": p}))
                     time.sleep(args.sleep)
-            if args.backend in ("scaledown", "both"):
-                if not sd_key:
-                    sys.exit("Set SCALEDOWN_API_KEY for the scaledown backend (or skip it).")
-                runs.append(ask_scaledown(text, sd_key,
-                            {**ROW_EMPTY, "backend": "scaledown", "model": "classify-1",
-                             "target_tokens": s, "position": p}))
-                time.sleep(args.sleep)
 
     exists = os.path.exists(args.out)
     with open(args.out, "a", newline="") as f:
@@ -139,10 +222,12 @@ def main():
             w.writeheader()
         w.writerows(runs)
 
-    print(f"\n{'backend':<11}{'model':<28}{'target':>8}{'pos':>8}{'measured':>10}{'p_yes':>8}{'cost':>10}  status")
+    print(f"\n{'backend':<11}{'model':<42}{'target':>8}{'pos':>8}{'measured':>10}"
+          f"{'p_yes':>8}{'hit':>6}{'cost':>10}  status")
     for r in runs:
-        print(f"{r['backend']:<11}{r['model']:<28}{r['target_tokens']:>8}{r['position']:>8}"
-              f"{str(r['measured_input_tokens']):>10}{str(r['p_yes'])[:6]:>8}{str(r['cost'])[:8]:>10}  {r['status']}")
+        print(f"{r['backend']:<11}{r['model'][:42]:<42}{r['target_tokens']:>8}{r['position']:>8}"
+              f"{str(r['measured_input_tokens']):>10}{str(r['p_yes'])[:6]:>8}"
+              f"{str(r['hit'])[:5]:>6}{str(r['cost'])[:8]:>10}  {r['status']}")
     print(f"\n{len(runs)} runs appended to {args.out}")
 
 if __name__ == "__main__":
