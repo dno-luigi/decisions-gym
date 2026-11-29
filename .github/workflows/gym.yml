@@ -83,14 +83,14 @@ jobs:
             python - <<'PYEOF'
           import decisions_gym as dg, os, hashlib, re, json
           KEY=os.environ.get("OPENROUTER_API_KEY","")
-          FIELDS={"contracting_parties":{"type":"text","instructions":"Find full legal names of contracting parties"},"effective_date":{"type":"text","instructions":"Find the execution or effective date"},"termination_clause":{"type":"text","instructions":"Find terms or notice days for contract termination"},"governing_law":{"type":"text","instructions":"Find the state or jurisdiction governing the agreement"},"liability_cap":{"type":"text","instructions":"Find specific dollar cap or liability limitations"}}
+          FIELDS={"contracting_parties":{"type":"text","instructions":"Find full legal names of contracting parties"},"effective_date":{"type":"text","instructions":"Find the effective date of the agreement exactly as written in the document"},"termination_clause":{"type":"text","instructions":"Find the termination provision and quote the termination clause text"},"governing_law":{"type":"text","instructions":"Find the governing law jurisdiction stated in the agreement"},"liability_cap":{"type":"text","instructions":"Find the limitation of liability cap amount; if liability is not capped, answer uncapped"}}
           SRC=("sec_settlement_exhibit","https://www.sec.gov/Archives/edgar/data/93410/000009341024000007/ex101psusharesettled.htm")
           b=dg.ut_fetch(SRC[1]); h=hashlib.sha256(b).hexdigest()
           raw=re.sub(r"(?is)<(script|style).*?</\1>"," ",b.decode("utf-8","ignore"))
           text=re.sub(r"\s+"," ",re.sub(r"(?s)<[^>]+>"," ",raw)).strip()
           print("task1 source "+SRC[0]+" sha256="+h[:16]+" chars="+str(len(text)),flush=True)
           rows=[]
-          body1={"model":"scaledown/extract","state":text,"fields":FIELDS,"provider":{"options":{"scaledown":{"threshold":0.5,"top_n":10}}}}
+          body1={"model":"scaledown/extract","state":text,"fields":FIELDS,"provider":{"options":{"scaledown":{"threshold":0.3,"top_n":10}}}}
           data,status,latency,err=dg.post("https://openrouter.ai/api/alpha/extractions",body1,KEY)
           got,usage={},{}
           if isinstance(data,dict):
