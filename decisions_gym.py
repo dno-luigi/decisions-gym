@@ -53,7 +53,7 @@ def build_text(kind, n, position):
     return filler + fact
 
 OR_FIELDS = {
- "contract": ({"effective_date": {"type": "text"}, "governing_law": {"type": "text"},
+ "contract": ({"effective_date": {"type": "text"}, "governing_law": {"type": "text", "instructions": "the state whose laws govern this agreement, the state name alone, not the surrounding 'State of' phrase"},
                "notice_days": {"type": "text"}, "liability_cap": {"type": "text"},
                "marker_code": {"type": "text"}},
               {"effective_date": "2026-03-04", "governing_law": "Delaware",
