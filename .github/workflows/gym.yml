@@ -39,7 +39,7 @@ jobs:
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
-          BACKEND="${{ github.event.inputs.backend || 'unknown_term' }}"
+          BACKEND="${{ github.event.inputs.backend || 'medical' }}"
           if [ "$BACKEND" = "legal" ]; then
             python - <<'PYEOF'
           import decisions_gym as dg, os, threading, hashlib, re, json
@@ -78,6 +78,68 @@ jobs:
               print("legal "+SRC[0]+" "+m+" "+str(status)+" "+str(row["fields_hit"])+"/5",flush=True)
           dg.write_rows("gym_results.csv",rows)
           print("legal step one wrote "+str(len(rows))+" rows to gym_results.csv",flush=True)
+          PYEOF
+          elif [ "$BACKEND" = "medical" ]; then
+            command -v pdftotext >/dev/null 2>&1 || { sudo apt-get update -qq; sudo apt-get install -y -qq poppler-utils; }
+            python - <<'PYEOF'
+          import decisions_gym as dg, os, hashlib, re, json, subprocess, threading
+          KEY=os.environ.get("OPENROUTER_API_KEY","")
+          FIELDS_A={"form_title":{"type":"text","instructions":"Find the full title of this form exactly as printed at the top of the document, in the order printed"},"form_number":{"type":"text","instructions":"Find the form number printed on this document, exactly as printed, including any revision date that appears with it in parentheses"},"omb_number":{"type":"text","instructions":"Find the OMB approval number printed on this form, exactly as printed"},"payer_options":{"type":"list","items":"text","instructions":"Find the health insurance program names listed as checkbox options in item 1 of the form and return them as an array of strings, exactly as printed"},"approval_line":{"type":"text","instructions":"Find the line stating which committee approved this form and the date of approval, exactly as printed"}}
+          FIELDS_B={"document_title":{"type":"text","instructions":"Find the full title of this document exactly as printed on its first page"},"chapter_number":{"type":"text","instructions":"Find the chapter number and chapter title of this manual chapter, exactly as printed on its first page"},"revision_number":{"type":"text","instructions":"Find the revision number printed near the top of the document in parentheses, exactly as written, including the issuance date printed with it"},"section_headings":{"type":"list","items":"text","instructions":"Find the first five numbered section headings of the chapter, such as the foreword and the sections on submitting claims, and return them as an array of strings, exactly as printed"},"noncovered_section":{"type":"text","instructions":"Find the numbered section heading that discusses provider billing of non-covered charges and return it exactly as printed"}}
+          SRCS=[("cms1500_claim_form","https://www.texasattorneygeneral.gov/sites/default/files/files/divisions/crime-victims/CMS%201500%20Sample.pdf"),("medicare_claims_manual_ch1","https://www.cms.gov/Regulations-and-Guidance/Guidance/Manuals/Downloads/clm104c01.pdf")]
+          FIELDS=[FIELDS_A,FIELDS_B]
+          texts=[]
+          for i,(name,url) in enumerate(SRCS):
+              b=dg.ut_fetch(url); h=hashlib.sha256(b).hexdigest()
+              p="/tmp/med_src%d.pdf"%i; t="/tmp/med_src%d.txt"%i
+              open(p,"wb").write(b)
+              subprocess.run(["pdftotext","-layout",p,t],check=True)
+              text=re.sub(r"\s+"," ",open(t,encoding="utf-8",errors="ignore").read()).strip()
+              texts.append((name,text))
+              print("medical source "+name+" sha256="+h[:16]+" chars="+str(len(text)),flush=True)
+          def extract(model,fields,text):
+              body={"model":model,"state":text,"fields":fields}
+              if model=="scaledown/extract":
+                  body["provider"]={"options":{"scaledown":{"threshold":0.3,"top_n":10}}}
+              data,status,latency,err=dg.post("https://openrouter.ai/api/alpha/extractions",body,KEY)
+              got,usage={},{}
+              if isinstance(data,dict):
+                  usage=data.get("usage") or {}
+                  resp=None
+                  for k in ("fields","results","answers","extractions","output"):
+                      if isinstance(data.get(k),dict): resp=data[k]; break
+                  if resp:
+                      for n,s in resp.items(): got[n]=(s.get("value",s.get("guess",s.get("text",""))) if isinstance(s,dict) else s)
+              return status,latency,err,usage,got
+          def hit(got):
+              return sum(1 for v in got.values() if str(v or "").strip() not in ("","[]"))
+          rows=[]
+          for i,(name,text) in enumerate(texts):
+              st,la,er,us,got=extract("scaledown/extract",FIELDS[i],text)
+              r=dg.base_row("medical","scaledown/extract","medical_billing",dg.measure_tokens(text),name)
+              r["status"]=st; r["latency_s"]=la; r["ok"]=st==200; r["error"]=(er or "")[:300]
+              r["measured_input_tokens"]=us.get("input_tokens",""); r["cost"]=us.get("cost","")
+              r["extracted"]=json.dumps(got)[:400]; r["fields_total"]=len(FIELDS[i]); r["fields_hit"]=hit(got)
+              rows.append(r)
+              print("medical step1 scaledown "+name+" "+str(st)+" "+str(r["fields_hit"])+"/"+str(len(FIELDS[i])),flush=True)
+          PAIR=("perplexity/pplx-decider-v1.3:free","perplexity/pplx-decider-flash-v1.3:free")
+          for i,(name,text) in enumerate(texts):
+              out={}
+              def call(m):
+                  out[m]=extract(m,FIELDS[i],text)
+              ts=[threading.Thread(target=call,args=(m,)) for m in PAIR]
+              for t in ts: t.start()
+              for t in ts: t.join()
+              for m in PAIR:
+                  st,la,er,us,got=out.get(m,(-1,0,"no result",{},{}))
+                  r=dg.base_row("medical",m,"medical_billing",dg.measure_tokens(text),name)
+                  r["status"]=st; r["latency_s"]=la; r["ok"]=st==200; r["error"]=(er or "")[:300]
+                  r["measured_input_tokens"]=us.get("input_tokens",""); r["cost"]=us.get("cost","")
+                  r["extracted"]=json.dumps(got)[:400]; r["fields_total"]=len(FIELDS[i]); r["fields_hit"]=hit(got)
+                  rows.append(r)
+                  print("medical step2 "+m+" "+name+" "+str(st)+" "+str(r["fields_hit"])+"/"+str(len(FIELDS[i])),flush=True)
+          dg.write_rows("gym_results.csv",rows)
+          print("medical wrote "+str(len(rows))+" rows to gym_results.csv",flush=True)
           PYEOF
           elif [ "$BACKEND" = "task1" ]; then
             python - <<'PYEOF'
