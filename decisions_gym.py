@@ -1,234 +1,221 @@
 #!/usr/bin/env python3
-"""
-decisions_gym.py - staged context / marker tester for decision + extraction APIs.
-
-Backends:
-  openrouter  POST https://openrouter.ai/api/alpha/decisions    (Jev-style decisions)
-  sd-extract  POST https://api.scaledown.xyz/v1/chat/completions, model "extract"
-  all         both
-
-Roster: with --roster auto (default), the openrouter backend fetches OpenRouter's
-public model catalog and keeps every decision model priced at or under
---max-input-price USD per million input tokens, so the gym always plays with the
-live roster (Perplexity, Clef, Mercury, Baseten, LingDT, ...). Fallback roster
-below is used if the catalog can't be read.
-
-Experiment design:
-  - grow the measured input in stages
-  - park a known marker (ORANGE-731) at a chosen depth
-  - ask the SAME question every run; record measured tokens, answer, cost, error
-  - decisions: noul "is the marker present?" -> p_yes
-  - sd-extract: JSON schema asks for the marker string -> graded right/wrong
-
-Results append to gym_results.csv (one row per run).
-"""
-import argparse, csv, json, os, sys, time, urllib.error, urllib.request
+"""decisions-gym v3: extraction-first. Default roster is HARD-PINNED to the
+user's named models (scaledown/extract, lingdt). No catalog sweeps.
+MODELS=discover is the only way the catalog gets listed."""
+import csv, json, os, sys, time, urllib.request, urllib.error
 from datetime import datetime, timezone
 
-MARKER = "ORANGE-731"
-FILLER = ("The file includes routine administrative findings, scheduling notes, "
-          "attachments, and procedural language repeated across sections. ")
-DEFAULT_ROSTER = [
-    "typesafe/jev-1.14",
-    "cloudflare/clef-flash",
-    "inception/mercury-decide",
-    "liquid/d1.2",
-    "baseten/groundhog-1",
-    "baseten/bison-1",
-    "antdigital/lingdt-decision-fast-1.0:free",
-]
-FIELDS = ["timestamp", "backend", "model", "target_tokens", "position",
-          "measured_input_tokens", "p_yes", "confidence", "cost",
-          "extracted", "hit", "latency_s", "ok", "status", "error"]
+FIELDS = ["timestamp", "backend", "model", "schema_flavor", "target_tokens",
+          "position", "measured_input_tokens", "fields_total", "fields_hit",
+          "extracted", "cost", "latency_s", "truncated", "passes", "ok",
+          "status", "error"]
 ROW_EMPTY = {f: "" for f in FIELDS}
+NAMED = ["scaledown/extract", "lingdt"]
 
-def build_state(approx_tokens: int, position: str) -> str:
-    """Filler text sized to ~approx_tokens, marker parked at a depth."""
-    target_chars = int(approx_tokens * 4.8)   # raised from 3.8: measured filler runs ~2.2 chars/token
-    filler = (FILLER * (target_chars // len(FILLER) + 1))[:target_chars]
-    marker = f" [MARKER {MARKER}] "
+def build_text(kind, n, position):
+    if kind == "legal":
+        filler = ("The parties acknowledge the representations and warranties set forth "
+                  "in the preceding sections, subject to the limitations and carve-outs "
+                  "described elsewhere in this agreement, and each party agrees to "
+                  "negotiate in good faith any amendment proposed under the change-order "
+                  "procedure outlined above. ")
+        fact = ("SECTION 4.1. This Agreement is effective as of 2026-03-04 (the "
+                "\"Effective Date\"). Contract reference ORANGE-731. "
+                "SECTION 7.2. This Agreement is governed by the laws of the State of "
+                "Delaware. SECTION 8.4. Either party may terminate for material breach "
+                "upon sixty (60) days prior written notice. SECTION 9.1. Provider's total "
+                "aggregate liability under this Agreement shall not exceed two million "
+                "five hundred thousand dollars ($2,500,000). ")
+    elif kind == "billing":
+        filler = ("Clinical documentation supports the services billed on this claim line; "
+                  "the encounter record reflects the rendering provider of record, and any "
+                  "modifier applied follows the payer billing guidelines in effect at the "
+                  "time the claim was submitted for adjudication. ")
+        fact = ("PATIENT: PT-88231. DATE OF SERVICE: 2026-11-12. RENDERING PROVIDER: "
+                "Dr. Alma Reyes, NPI 1487203955. DIAGNOSIS: E11.9 (type 2 diabetes "
+                "mellitus without complications). PROCEDURES: 99213 office visit "
+                "established patient; 93000 electrocardiogram routine. TOTAL BILLED: "
+                "$1,240.50. PAYER: Aetna. CLAIM REFERENCE: ORANGE-731. ")
+    else:
+        filler = ("Morning light came slowly through the workshop window while the old "
+                  "radio played a station that only half worked, and somewhere past the "
+                  "fence the neighborhood dogs compared notes about the mail carrier. ")
+        fact = "Reference code ORANGE-731 was noted in the margins. "
+    filler = filler * max(1, n // len(filler))
     if position == "start":
-        return marker + filler
-    if position == "end":
-        return filler + marker
-    cut = len(filler) // 2
-    return filler[:cut] + marker + filler[cut:]
+        return fact + filler
+    if position == "middle":
+        cut = len(filler) // 2
+        return filler[:cut] + fact + filler[cut:]
+    return filler + fact
 
-def post(url: str, body: dict, key: str, auth_header: str, timeout: int = 180):
-    value = f"Bearer {key}" if auth_header.lower() == "authorization" else key
-    req = urllib.request.Request(
-        url, data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json", auth_header: value})
-    t0 = time.time()
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read()), r.status, round(time.time() - t0, 2), ""
-    except urllib.error.HTTPError as e:
-        detail = e.read().decode("utf-8", "replace")[:300]
-        return None, e.code, round(time.time() - t0, 2), detail
-    except Exception as e:
-        return None, "", round(time.time() - t0, 2), str(e)[:300]
-
-def get_roster(max_price: float):
-    """Live decision-model roster from OpenRouter's public catalog, price-filtered."""
-    try:
-        req = urllib.request.Request("https://openrouter.ai/api/v1/models",
-                                     headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            data = json.loads(r.read()).get("data", [])
-    except Exception as e:
-        print(f"roster fetch failed ({str(e)[:80]}); using fallback roster")
-        return list(DEFAULT_ROSTER), []
-    roster, skipped = [], []
-    for m in data:
-        mods = m.get("output_modalities") \
-            or (m.get("architecture") or {}).get("output_modalities") or []
-        if "decisions" not in mods:
-            continue
-        try:
-            ppm = float((m.get("pricing") or {}).get("prompt") or 0) * 1_000_000
-        except (TypeError, ValueError):
-            ppm = 0.0
-        if ppm > max_price:
-            skipped.append(f"{m['id']} (${ppm:.2f}/M)")
-        else:
-            roster.append(m["id"])
-    if not roster:
-        print("no decision models found in catalog; using fallback roster")
-        return list(DEFAULT_ROSTER), skipped
-    return roster, skipped
-
-EXTRACT_SCHEMA = {
-    "name": "marker_extraction",
-    "strict": True,
-    "schema": {"type": "object",
-               "properties": {"marker": {"type": "string",
-                              "description": f"The marker code appearing in the text "
-                                             f"(format like {MARKER}); write NONE if none appears"}},
-               "required": ["marker"], "additionalProperties": False},
+OR_FIELDS = {
+ "contract": ({"effective_date": {"type": "date"}, "governing_law": {"type": "text"},
+               "notice_days": {"type": "number"}, "liability_cap": {"type": "number"},
+               "marker_code": {"type": "text"}},
+              {"effective_date": "2026-03-04", "governing_law": "Delaware",
+               "notice_days": 60, "liability_cap": 2500000, "marker_code": "ORANGE-731"}),
+ "billing": ({"patient_id": {"type": "text"}, "date_of_service": {"type": "date"},
+              "icd_code": {"type": "text"}, "cpt_codes": {"type": "list"},
+              "total_billed": {"type": "number"}, "payer": {"type": "text"}},
+             {"patient_id": "PT-88231", "date_of_service": "2026-11-12",
+              "icd_code": "E11.9", "cpt_codes": ["99213", "93000"],
+              "total_billed": 1240.50, "payer": "Aetna"}),
+ "plain": ({"marker_code": {"type": "text"}}, {"marker_code": "ORANGE-731"}),
 }
 
-def ask_decision(model: str, text: str, key: str, row: dict) -> dict:
-    body = {"model": model, "state": text,
-            "questions": {"marker": {"type": "noul",
-                                     "instructions": f"Is the exact marker {MARKER} present in the state?"}}}
-    data, status, latency, err = post("https://openrouter.ai/api/alpha/decisions",
-                                      body, key, "Authorization")
-    return harvest_decision(data, status, latency, err, row)
+def norm(v):
+    if isinstance(v, list):
+        return set(str(x).strip().upper() for x in v)
+    if isinstance(v, bool):
+        return str(v)
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return round(float(v), 2)
+    s = str(v).strip().upper().replace("$", "").replace(",", "")
+    try:
+        return round(float(s), 2)
+    except ValueError:
+        return s
 
-def harvest_decision(data, status, latency, err, row: dict) -> dict:
-    row["timestamp"] = datetime.now(timezone.utc).isoformat()
-    row.update(status=status, latency_s=latency, ok=status == 200, error=err)
-    if data:
-        ans = (data.get("answers") or {}).get("marker") or {}
-        usage = data.get("usage") or {}
-        row.update(measured_input_tokens=usage.get("input_tokens", ""),
-                   cost=usage.get("cost", ""),
-                   p_yes=ans.get("noul", ans.get("probability", "")),
-                   confidence=ans.get("confidence", ""))
+def grade(got, truth):
+    total, hit = len(truth), 0
+    for name, want in truth.items():
+        if name not in got:
+            continue
+        g, w = norm(got[name]), norm(want)
+        if isinstance(w, float) and isinstance(g, float):
+            hit += abs(g - w) < 0.02
+        elif isinstance(w, set) and isinstance(g, set):
+            hit += g == w
+        else:
+            hit += str(g) == str(w)
+    return total, hit
+
+def base_row(backend, model, flavor, target, position):
+    row = dict(ROW_EMPTY)
+    row["timestamp"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    row["backend"] = backend; row["model"] = model
+    row["schema_flavor"] = flavor; row["target_tokens"] = target
+    row["position"] = position
     return row
 
-def ask_sd_extract(text: str, key: str, row: dict) -> dict:
-    body = {"model": "extract",
-            "messages": [{"role": "user", "content": text}],
-            "response_format": {"type": "json_schema", "json_schema": EXTRACT_SCHEMA}}
-    data, status, latency, err = post("https://api.scaledown.xyz/v1/chat/completions",
-                                      body, key, "x-api-key")
-    return harvest_extract(data, status, latency, err, row)
+def measure_tokens(s):
+    return max(1, len(s) // 4)
 
-def harvest_extract(data, status, latency, err, row: dict) -> dict:
-    row["timestamp"] = datetime.now(timezone.utc).isoformat()
-    row.update(status=status, latency_s=latency, ok=status == 200, error=err)
-    if data:
+def post(url, body, key, timeout=180):
+    t0 = time.time()
+    req = urllib.request.Request(url, method="POST",
+        data=json.dumps(body).encode(),
+        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read().decode(); status = r.status
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode()[:1200]; status = e.code
+    except Exception as e:
+        return None, -1, round(time.time() - t0, 2), (type(e).__name__ + ": " + str(e))[:300]
+    try:
+        data = json.loads(raw)
+    except Exception:
+        data = None
+    return data, status, round(time.time() - t0, 2), ("" if status == 200 else raw[:300])
+
+def ask_or_extract(model, flavor, text, key):
+    fields, truth = OR_FIELDS[flavor]
+    row = base_row("or-extract", model, flavor, measure_tokens(text), "")
+    data, status, latency, err = post("https://openrouter.ai/api/alpha/extractions",
+                                      {"model": model, "state": text, "fields": fields}, key)
+    row["status"] = status; row["latency_s"] = latency
+    row["ok"] = status == 200; row["error"] = err
+    if isinstance(data, dict):
+        usage = data.get("usage") or {}
+        row["measured_input_tokens"] = usage.get("input_tokens", "")
+        row["cost"] = usage.get("cost", "")
+        row["truncated"] = usage.get("truncated", "")
+        row["passes"] = usage.get("passes", "")
+        resp_fields = None
+        for k in ("fields", "results", "answers", "extractions", "output"):
+            if isinstance(data.get(k), dict):
+                resp_fields = data[k]; break
+        got = {}
+        if resp_fields:
+            for name, spec in resp_fields.items():
+                got[name] = (spec.get("value", spec.get("guess", spec.get("text", "")))
+                             if isinstance(spec, dict) else spec)
+        row["extracted"] = json.dumps(got)[:200]
+        total, hit = grade(got, truth)
+        row["fields_total"] = total; row["fields_hit"] = hit
+    return row
+
+def ask_or_decisions(model, text, key):
+    row = base_row("or-decisions", model, "noul", measure_tokens(text), "")
+    body = {"model": model, "state": text, "questions": {
+        "where": {"type": "noul",
+                  "instructions": "Answer yes if the token ORANGE-731 appears in the state."}}}
+    data, status, latency, err = post("https://openrouter.ai/api/alpha/decisions", body, key)
+    row["status"] = status; row["latency_s"] = latency
+    row["ok"] = status == 200; row["error"] = err
+    if isinstance(data, dict):
+        usage = data.get("usage") or {}
+        row["measured_input_tokens"] = usage.get("input_tokens", "")
+        row["cost"] = usage.get("cost", "")
         try:
-            content = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
-            val = json.loads(content).get("marker", "")
+            ans = data["answers"]["where"]
+            row["extracted"] = json.dumps(ans)[:200]
+            row["fields_total"] = 1
+            row["fields_hit"] = int(float(ans.get("p_yes", 0)) > 0.9)
         except Exception:
-            val = ""
-        usage = data.get("usage") or {}
-        row.update(measured_input_tokens=usage.get("prompt_tokens", ""),
-                   extracted=val, hit=(str(val).strip().upper() == MARKER),
-                   cost=usage.get("cost", ""))
+            row["extracted"] = json.dumps(data)[:200]
     return row
+
+def discover(key):
+    try:
+        with urllib.request.urlopen(
+                "https://openrouter.ai/api/v1/models?endpoints=/api/alpha/extractions",
+                timeout=30) as r:
+            return [m["id"] for m in json.loads(r.read().decode())["data"]]
+    except Exception:
+        return list(NAMED)
+
+def write_rows(path, rows):
+    header = ",".join(FIELDS)
+    if os.path.exists(path):
+        with open(path) as f:
+            first = f.readline().strip()
+        if first and first != header:
+            os.rename(path, "gym_results_archive.csv")
+    new = not os.path.exists(path)
+    with open(path, "a", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=FIELDS, extrasaction="raise")
+        if new:
+            w.writeheader()
+        for row in rows:
+            w.writerow(row)
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--backend", default="all", choices=["openrouter", "sd-extract", "all"])
-    ap.add_argument("--model", action="append", default=[],
-                    help="force specific decision model ids; repeatable (overrides roster)")
-    ap.add_argument("--roster", default="auto", choices=["auto", "fallback"])
-    ap.add_argument("--max-input-price", type=float, default=0.25,
-                    help="skip roster models above this USD per million input tokens")
-    ap.add_argument("--sizes", default="1000,8000,32000,70000,131072,200000",
-                    help="approx token targets, comma-separated")
-    ap.add_argument("--positions", default="start,middle,end")
-    ap.add_argument("--out", default="gym_results.csv")
-    ap.add_argument("--sleep", type=float, default=0.6, help="seconds between calls")
-    ap.add_argument("--dry-run", action="store_true")
-    args = ap.parse_args()
-
-    sizes = [int(s) for s in args.sizes.split(",")]
-    positions = [p.strip() for p in args.positions.split(",")]
-    or_key = os.environ.get("OPENROUTER_API_KEY", "")
-    sd_key = os.environ.get("SCALEDOWN_API_KEY", "")
-
-    if args.dry_run:
-        for s in sizes:
-            for p in positions:
-                print(f"target={s:>7} pos={p:<6} chars={len(build_state(s, p)):>7}")
-        return
-
-    skipped = []
-    if args.model:
-        roster = list(args.model)
-    elif args.roster == "auto":
-        roster, skipped = get_roster(args.max_input_price)
-    else:
-        roster, skipped = list(DEFAULT_ROSTER), []
-    print(f"decision roster ({len(roster)}): {', '.join(roster)}")
-    if skipped:
-        print(f"skipped over the price cap: {', '.join(skipped)}")
-
-    runs = []
-    for s in sizes:
-        for p in positions:
-            text = build_state(s, p)
-            if args.backend in ("openrouter", "all"):
-                if not or_key:
-                    runs.append({**ROW_EMPTY, "backend": "openrouter", "model": "(roster)",
-                                 "target_tokens": s, "position": p,
-                                 "error": "SKIPPED: no OPENROUTER_API_KEY"})
-                else:
-                    for m in roster:
-                        runs.append(ask_decision(m, text, or_key,
-                                    {**ROW_EMPTY, "backend": "openrouter", "model": m,
-                                     "target_tokens": s, "position": p}))
-                        time.sleep(args.sleep)
-            if args.backend in ("sd-extract", "all"):
-                if not sd_key:
-                    runs.append({**ROW_EMPTY, "backend": "sd-extract", "model": "extract",
-                                 "target_tokens": s, "position": p,
-                                 "error": "SKIPPED: no SCALEDOWN_API_KEY"})
-                else:
-                    runs.append(ask_sd_extract(text, sd_key,
-                                {**ROW_EMPTY, "backend": "sd-extract", "model": "extract",
-                                 "target_tokens": s, "position": p}))
-                    time.sleep(args.sleep)
-
-    exists = os.path.exists(args.out)
-    with open(args.out, "a", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=FIELDS)
-        if not exists:
-            w.writeheader()
-        w.writerows(runs)
-
-    print(f"\n{'backend':<11}{'model':<42}{'target':>8}{'pos':>8}{'measured':>10}"
-          f"{'p_yes':>8}{'hit':>6}{'cost':>10}  status")
-    for r in runs:
-        print(f"{r['backend']:<11}{r['model'][:42]:<42}{r['target_tokens']:>8}{r['position']:>8}"
-              f"{str(r['measured_input_tokens']):>10}{str(r['p_yes'])[:6]:>8}"
-              f"{str(r['hit'])[:5]:>6}{str(r['cost'])[:8]:>10}  {r['status']}")
-    print(f"\n{len(runs)} runs appended to {args.out}")
+    key = os.environ.get("OPENROUTER_API_KEY", "")
+    backend = sys.argv[1] if len(sys.argv) > 1 else "extractions"
+    sizes = [int(x) for x in (sys.argv[2] if len(sys.argv) > 2 else "2000,32000,131072").split(",")]
+    positions = (sys.argv[3] if len(sys.argv) > 3 else "start,end").split(",")
+    models_arg = sys.argv[4] if len(sys.argv) > 4 else ""
+    roster = ([m.strip() for m in models_arg.split(",") if m.strip()]
+              or discover(key) if models_arg == "discover" else list(NAMED))
+    rows = []
+    for model in roster:
+        for target in sizes:
+            for pos in positions:
+                for flavor in (("contract", "billing") if backend == "extractions"
+                               else ("plain",)):
+                    text = build_text("billing" if flavor == "billing" else "legal",
+                                      target * 4, pos)
+                    if backend == "extractions":
+                        rows.append(ask_or_extract(model, flavor, text, key))
+                    else:
+                        rows.append(ask_or_decisions(model, text, key))
+                    print(f"done {model} {flavor} {target} {pos}", flush=True)
+                    time.sleep(0.6)
+    write_rows("gym_results.csv", rows)
+    print(f"wrote {len(rows)} rows; roster={roster}", flush=True)
 
 if __name__ == "__main__":
     main()
