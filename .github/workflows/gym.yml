@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       backend:
-        description: "extractions | sd-extract | openrouter | all"
+        description: "extractions | decisions"
         required: false
         default: "extractions"
       sizes:
@@ -20,9 +20,13 @@ on:
         required: false
         default: "start,end"
       models:
-        description: "comma separated model ids; empty = your named picks first, capped at 4"
+        description: "comma separated model ids; empty = extractor first, deciders in addition on extraction; deciders on decisions. Type 'discover' once to list the catalog."
         required: false
         default: ""
+
+permissions:
+  contents: write
+
 jobs:
   run:
     runs-on: ubuntu-latest
@@ -39,6 +43,6 @@ jobs:
         run: |
           git config user.name "gym-bot"
           git config user.email "actions@users.noreply.github.com"
-          git pull --rebase --autostash origin main
+          git pull --rebase --autostash origin main || true
           git add gym_results.csv || true
           if git diff --cached --quiet; then echo "no result changes"; else git commit -m "gym results $(date -u +%FT%TZ)" && git push; fi
