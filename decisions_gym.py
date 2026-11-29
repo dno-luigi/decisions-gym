@@ -2,8 +2,8 @@
 """decisions-gym v3: extraction-first. Default roster is HARD-PINNED to the
 user's named models: scaledown/extract on extraction; pplx-decider-v1.2 and -flash-v1.2 on decisions. No catalog sweeps.
 MODELS=discover is the only way the catalog gets listed.
-Contract flavors parameterize the governing-law state and the 'State of' casing
-so the instruction's generalization is tested, not assumed."""
+User's spec on the sweep: the Delaware contract and the billing claim, nothing
+added beyond the fields the user named."""
 import csv, json, os, sys, time, urllib.request, urllib.error
 from datetime import datetime, timezone
 
@@ -19,8 +19,6 @@ NAMED_DECISIONS = ["perplexity/pplx-decider-v1.2", "perplexity/pplx-decider-flas
 
 CONTRACT_VARIANTS = {
     "contract": ("Delaware", "State of"),
-    "contract_ohio": ("Ohio", "State of"),
-    "contract_ohio_lower": ("Ohio", "state of"),
 }
 
 def contract_fact(state, case):
@@ -79,10 +77,13 @@ def or_fields(flavor):
                   "governing_law": {"type": "text", "instructions": GL_INSTR},
                   "notice_days": {"type": "text"},
                   "liability_cap": {"type": "text"},
-                  "marker_code": {"type": "text"}}
+                  "marker_code": {"type": "text"},
+                  "state_word": {"type": "list", "items": "text",
+                                 "instructions": "each occurrence of the word 'state' or 'State' as written in the document"}}
         truth = {"effective_date": "2026-03-04", "governing_law": state,
                  "notice_days": 60, "liability_cap": 2500000,
-                 "marker_code": "ORANGE-731"}
+                 "marker_code": "ORANGE-731",
+                 "state_word": ["State"]}
         return fields, truth
     if flavor == "billing":
         fields = {"patient_id": {"type": "text"},
@@ -181,7 +182,7 @@ def ask_or_extract(model, flavor, text, key):
             for name, spec in resp_fields.items():
                 got[name] = (spec.get("value", spec.get("guess", spec.get("text", "")))
                              if isinstance(spec, dict) else spec)
-        row["extracted"] = json.dumps(got)[:200]
+        row["extracted"] = json.dumps(got)[:400]
         total, hit = grade(got, truth)
         row["fields_total"] = total; row["fields_hit"] = hit
     return row
@@ -200,11 +201,11 @@ def ask_or_decisions(model, text, key):
         row["cost"] = usage.get("cost", "")
         try:
             ans = data["answers"]["where"]
-            row["extracted"] = json.dumps(ans)[:200]
+            row["extracted"] = json.dumps(ans)[:400]
             row["fields_total"] = 1
             row["fields_hit"] = int(float(ans.get("p_yes", 0)) > 0.9)
         except Exception:
-            row["extracted"] = json.dumps(data)[:200]
+            row["extracted"] = json.dumps(data)[:400]
     return row
 
 def discover(key):
@@ -247,8 +248,8 @@ def main():
     for model in roster:
         for target in sizes:
             for pos in positions:
-                for flavor in (("contract", "contract_ohio", "contract_ohio_lower",
-                                "billing") if backend == "extractions" else ("plain",)):
+                for flavor in (("contract", "billing")
+                               if backend == "extractions" else ("plain",)):
                     if backend == "extractions" and flavor in CONTRACT_VARIANTS:
                         state, case = CONTRACT_VARIANTS[flavor]
                         text = build_text("legal", target * 4, pos,
