@@ -39,7 +39,7 @@ jobs:
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
-          BACKEND="${{ github.event.inputs.backend || 'medical' }}"
+          BACKEND="${{ github.event.inputs.backend || 'cre' }}"
           if [ "$BACKEND" = "legal" ]; then
             python - <<'PYEOF'
           import decisions_gym as dg, os, threading, hashlib, re, json
@@ -78,6 +78,65 @@ jobs:
               print("legal "+SRC[0]+" "+m+" "+str(status)+" "+str(row["fields_hit"])+"/5",flush=True)
           dg.write_rows("gym_results.csv",rows)
           print("legal step one wrote "+str(len(rows))+" rows to gym_results.csv",flush=True)
+          PYEOF
+          elif [ "$BACKEND" = "cre" ]; then
+            python - <<'PYEOF'
+          import decisions_gym as dg, os, hashlib, re, json, threading
+          KEY=os.environ.get("OPENROUTER_API_KEY","")
+          FIELDS_A={"contracting_parties":{"type":"list","items":"text","instructions":"Find the full legal names of the seller and the purchaser in this purchase and sale agreement, exactly as defined in the agreement"},"purchase_price":{"type":"text","instructions":"Find the purchase price of the property exactly as written in the agreement, including the written-out words that accompany the figure"},"earnest_money":{"type":"text","instructions":"Find the earnest money deposit amount exactly as written in the agreement"},"due_diligence_period":{"type":"text","instructions":"Find the due diligence period stated in the agreement, exactly as written, including the number of days and the event it runs from"},"property_description":{"type":"text","instructions":"Find the address or legal description of the property being sold, exactly as written in the agreement"}}
+          FIELDS_B={"landlord_name":{"type":"text","instructions":"Find the full legal name of the landlord in this lease, exactly as defined in the lease"},"tenant_name":{"type":"text","instructions":"Find the full legal name of the tenant in this lease, exactly as defined in the lease"},"premises_description":{"type":"text","instructions":"Find the description of the leased premises, exactly as written in the lease, including the building address and the rentable square footage"},"lease_term":{"type":"text","instructions":"Find the term of the lease, exactly as written, including the commencement date and the stated base term"},"base_rent":{"type":"text","instructions":"Find the base rent stated in the lease, exactly as written, including the amount and the period it covers"}}
+          SRCS=[("cre_purchase_sale_agreement","https://www.sec.gov/Archives/edgar/data/1651721/000095017025081765/gipr-ex10_6.htm"),("cre_lease_99coolidge","https://www.sec.gov/Archives/edgar/data/1822462/000162828025033784/ex10199coolidgeleaseagre.htm")]
+          FIELDS=[FIELDS_A,FIELDS_B]
+          texts=[]
+          for name,url in SRCS:
+              b=dg.ut_fetch(url); h=hashlib.sha256(b).hexdigest()
+              raw=re.sub(r"(?is)<(script|style).*?</\1>"," ",b.decode("utf-8","ignore"))
+              text=re.sub(r"\s+"," ",re.sub(r"(?s)<[^>]+>"," ",raw)).strip()
+              texts.append((name,text))
+              print("cre source "+name+" sha256="+h[:16]+" chars="+str(len(text)),flush=True)
+          def extract(model,fields,text):
+              body={"model":model,"state":text,"fields":fields}
+              if model=="scaledown/extract":
+                  body["provider"]={"options":{"scaledown":{"threshold":0.3,"top_n":10}}}
+              data,status,latency,err=dg.post("https://openrouter.ai/api/alpha/extractions",body,KEY)
+              got,usage={},{}
+              if isinstance(data,dict):
+                  usage=data.get("usage") or {}
+                  resp=None
+                  for k in ("fields","results","answers","extractions","output"):
+                      if isinstance(data.get(k),dict): resp=data[k]; break
+                  if resp:
+                      for n,s in resp.items(): got[n]=(s.get("value",s.get("guess",s.get("text",""))) if isinstance(s,dict) else s)
+              return status,latency,err,usage,got
+          def hit(got):
+              return sum(1 for v in got.values() if str(v or "").strip() not in ("","[]"))
+          rows=[]
+          for i,(name,text) in enumerate(texts):
+              st,la,er,us,got=extract("scaledown/extract",FIELDS[i],text)
+              r=dg.base_row("cre","scaledown/extract","cre_due_diligence",dg.measure_tokens(text),name)
+              r["status"]=st; r["latency_s"]=la; r["ok"]=st==200; r["error"]=(er or "")[:300]
+              r["measured_input_tokens"]=us.get("input_tokens",""); r["cost"]=us.get("cost","")
+              r["extracted"]=json.dumps(got)[:400]; r["fields_total"]=len(FIELDS[i]); r["fields_hit"]=hit(got)
+              rows.append(r)
+              print("cre step1 scaledown "+name+" "+str(st)+" "+str(r["fields_hit"])+"/"+str(len(FIELDS[i])),flush=True)
+          PAIR=("perplexity/pplx-decider-v1.3:free","perplexity/pplx-decider-flash-v1.3:free")
+          for i,(name,text) in enumerate(texts):
+              out={}
+              def call(m):
+                  out[m]=extract(m,FIELDS[i],text)
+              ts=[threading.Thread(target=call,args=(m,)) for m in PAIR]
+              for t in ts: t.start()
+              for t in ts: t.join()
+              for m in PAIR:
+                  st,la,er,us,got=out.get(m,(-1,0,"no result",{},{}))
+                  r=dg.base_row("cre",m,"cre_due_diligence",dg.measure_tokens(text),name)
+                  r["status"]=st; r["latency_s"]=la; r["ok"]=st==200; r["error"]=(er or "")[:300]
+                  r["measured_input_tokens"]=us.get("input_tokens",""); r["cost"]=us.get("cost","")
+                  r["extracted"]=json.dumps(got)[:400]; r["fields_total"]=len(FIELDS[i]); r["fields_hit"]=hit(got)
+                  rows.append(r)
+                  print("cre step2 "+m+" "+name+" "+str(st)+" "+str(r["fields_hit"])+"/"+str(len(FIELDS[i])),flush=True)
+          dg.write_rows("gym_results.csv",rows)
+          print("cre wrote "+str(len(rows))+" rows to gym_results.csv",flush=True)
           PYEOF
           elif [ "$BACKEND" = "medical" ]; then
             command -v pdftotext >/dev/null 2>&1 || { sudo apt-get update -qq; sudo apt-get install -y -qq poppler-utils; }
