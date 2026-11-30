@@ -249,6 +249,8 @@ jobs:
           dg.write_rows("gym_results.csv",rows)
           print("task1 wrote "+str(len(rows))+" rows to gym_results.csv",flush=True)
           PYEOF
+          elif [ "$BACKEND" = "ut_det" ]; then
+            python ut_deterministic.py
           elif [ "$BACKEND" = "unknown_term" ]; then
             python decisions_gym.py unknown_term
           else
