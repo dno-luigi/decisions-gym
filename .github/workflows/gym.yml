@@ -38,7 +38,7 @@ jobs:
       - name: Run gym
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          BACKEND: ${{ github.event.inputs.backend || 'insurance' }}
+          BACKEND: ${{ github.event.inputs.backend || 'msp' }}
           GYM_SIZES: ${{ github.event.inputs.sizes || '2000,32000,131072' }}
           GYM_POSITIONS: ${{ github.event.inputs.positions || 'start,end' }}
           GYM_MODELS: ${{ github.event.inputs.models || 'perplexity/pplx-decider-flash-v1.3:free' }}
@@ -264,6 +264,68 @@ jobs:
                   print("insurance step2 "+m+" "+name+" "+str(st)+" "+str(r["fields_hit"])+"/"+str(len(FIELDS[i])),flush=True)
           dg.write_rows("gym_results.csv",rows)
           print("insurance wrote "+str(len(rows))+" rows to gym_results.csv",flush=True)
+          PYEOF
+          elif [ "$BACKEND" = "msp" ]; then
+            command -v pdftotext >/dev/null 2>&1 || { sudo apt-get update -qq; sudo apt-get install -y -qq poppler-utils; }
+            python - <<'PYEOF'
+          import decisions_gym as dg, os, hashlib, re, json, subprocess, threading
+          KEY=os.environ.get("OPENROUTER_API_KEY","")
+          FIELDS_A={"document_title": {"type": "text", "instructions": "Find the full title of this document exactly as printed at the top of the document"}, "msa_reference": {"type": "text", "instructions": "Find the sentence naming the agreement this Service Level Agreement is made pursuant to, exactly as written, including the abbreviation given in parentheses"}, "fcr_target": {"type": "text", "instructions": "Find the line giving the Service Desk First Call Resolution target in the Service Level Targets table, exactly as printed, including the target value"}, "priority_factors": {"type": "text", "instructions": "Find the line stating how many factors the priority of an incident is derived from, exactly as written"}, "urgency_medium_definition": {"type": "text", "instructions": "Find the definition of the urgency level numbered 3 in the incident priority definitions, exactly as printed"}}
+          FIELDS_B={"document_title": {"type": "text", "instructions": "Find the full title of this document exactly as printed on its first page"}, "priority_formula": {"type": "text", "instructions": "Find the line stating how the importance (priority) of an incident is determined, exactly as written, including the formula"}, "matrix_purpose": {"type": "text", "instructions": "Find the sentence describing what the Incident Priority Matrix represents, exactly as written"}, "sla1_row": {"type": "text", "instructions": "Find the SLA 1 row of the Service Level Agreement Matrix, exactly as printed, including its priority, target response, and target restore"}, "target_response_definition": {"type": "text", "instructions": "Find the sentence stating what Target Response measures, exactly as written"}}
+          SRCS=[("dyopath_sla_attachment_b","https://dyopath.com/wp-content/uploads/DYOPATH_Client_Attachment-B_Service-Level-Agreement.pdf"),("omes_service_desk_methodology","https://oklahoma.gov/content/dam/ok/en/omes/documents/OMESServiceDeskMethodology_0.pdf")]
+          FIELDS=[FIELDS_A,FIELDS_B]
+          texts=[]
+          for i,(name,url) in enumerate(SRCS):
+              b=dg.ut_fetch(url); h=hashlib.sha256(b).hexdigest()
+              p="/tmp/msp_src%d.pdf"%i; t="/tmp/msp_src%d.txt"%i
+              open(p,"wb").write(b)
+              subprocess.run(["pdftotext","-layout",p,t],check=True)
+              text=re.sub(r"\s+"," ",open(t,encoding="utf-8",errors="ignore").read()).strip()
+              texts.append((name,text))
+              print("msp source "+name+" sha256="+h[:16]+" chars="+str(len(text)),flush=True)
+          def extract(model,fields,text):
+              body={"model":model,"state":text,"fields":fields}
+              if model=="scaledown/extract":
+                  body["provider"]={"options":{"scaledown":{"threshold":0.3,"top_n":10}}}
+              data,status,latency,err=dg.post("https://openrouter.ai/api/alpha/extractions",body,KEY)
+              got,usage={},{}
+              if isinstance(data,dict):
+                  usage=data.get("usage") or {}
+                  resp=None
+                  for k in ("fields","results","answers","extractions","output"):
+                      if isinstance(data.get(k),dict): resp=data[k]; break
+                  if resp:
+                      for n,s in resp.items(): got[n]=(s.get("value",s.get("guess",s.get("text",""))) if isinstance(s,dict) else s)
+              return status,latency,err,usage,got
+          def hit(got):
+              return sum(1 for v in got.values() if str(v or "").strip() not in ("","[]"))
+          rows=[]
+          for i,(name,text) in enumerate(texts):
+              st,la,er,us,got=extract("scaledown/extract",FIELDS[i],text)
+              r=dg.base_row("msp","scaledown/extract","msp_tickets",dg.measure_tokens(text),name)
+              r["status"]=st; r["latency_s"]=la; r["ok"]=st==200; r["error"]=(er or "")[:300]
+              r["measured_input_tokens"]=us.get("input_tokens",""); r["cost"]=us.get("cost","")
+              r["extracted"]=json.dumps(got)[:400]; r["fields_total"]=len(FIELDS[i]); r["fields_hit"]=hit(got)
+              rows.append(r)
+              print("msp step1 scaledown "+name+" "+str(st)+" "+str(r["fields_hit"])+"/"+str(len(FIELDS[i])),flush=True)
+          PAIR=("perplexity/pplx-decider-v1.3:free","perplexity/pplx-decider-flash-v1.3:free")
+          for i,(name,text) in enumerate(texts):
+              out={}
+              def call(m):
+                  out[m]=extract(m,FIELDS[i],text)
+              ts=[threading.Thread(target=call,args=(m,)) for m in PAIR]
+              for t in ts: t.start()
+              for t in ts: t.join()
+              for m in PAIR:
+                  st,la,er,us,got=out.get(m,(-1,0,"no result",{},{}))
+                  r=dg.base_row("msp",m,"msp_tickets",dg.measure_tokens(text),name)
+                  r["status"]=st; r["latency_s"]=la; r["ok"]=st==200; r["error"]=(er or "")[:300]
+                  r["measured_input_tokens"]=us.get("input_tokens",""); r["cost"]=us.get("cost","")
+                  r["extracted"]=json.dumps(got)[:400]; r["fields_total"]=len(FIELDS[i]); r["fields_hit"]=hit(got)
+                  rows.append(r)
+                  print("msp step2 "+m+" "+name+" "+str(st)+" "+str(r["fields_hit"])+"/"+str(len(FIELDS[i])),flush=True)
+          dg.write_rows("gym_results.csv",rows)
+          print("msp wrote "+str(len(rows))+" rows to gym_results.csv",flush=True)
           PYEOF
           elif [ "$BACKEND" = "task1" ]; then
             python - <<'PYEOF'
