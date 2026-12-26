@@ -39,7 +39,7 @@ jobs:
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
-          BACKEND="${{ github.event.inputs.backend || 'cre' }}"
+          BACKEND="${{ github.event.inputs.backend || 'insurance' }}"
           if [ "$BACKEND" = "legal" ]; then
             python - <<'PYEOF'
           import decisions_gym as dg, os, threading, hashlib, re, json
@@ -199,6 +199,68 @@ jobs:
                   print("medical step2 "+m+" "+name+" "+str(st)+" "+str(r["fields_hit"])+"/"+str(len(FIELDS[i])),flush=True)
           dg.write_rows("gym_results.csv",rows)
           print("medical wrote "+str(len(rows))+" rows to gym_results.csv",flush=True)
+          PYEOF
+          elif [ "$BACKEND" = "insurance" ]; then
+            command -v pdftotext >/dev/null 2>&1 || { sudo apt-get update -qq; sudo apt-get install -y -qq poppler-utils; }
+            python - <<'PYEOF'
+          import decisions_gym as dg, os, hashlib, re, json, subprocess, threading
+          KEY=os.environ.get("OPENROUTER_API_KEY","")
+          FIELDS_A={"form_title":{"type":"text","instructions":"Find the full title of this form exactly as printed at the top of the document, in the order printed"},"form_number":{"type":"text","instructions":"Find the form number printed on this form exactly as printed, including the revision date printed with it"},"issuing_agency":{"type":"text","instructions":"Find the full names of the state agency and the division that issue this form, exactly as printed"},"employee_instruction":{"type":"text","instructions":"Find the line instructing the employee to complete the Employee section of the form, exactly as printed"},"claims_administrator_deadline":{"type":"text","instructions":"Find the line stating how many days the claims administrator has to notify the employee whether the claim is accepted, exactly as written"}}
+          FIELDS_B={"document_title":{"type":"text","instructions":"Find the full title of this document exactly as printed on its first page"},"edition_date":{"type":"text","instructions":"Find the edition date printed on the cover of this manual, exactly as written"},"issuing_agency":{"type":"text","instructions":"Find the full name of the federal agency that issues this manual, exactly as printed"},"claims_journey_stages":{"type":"list","items":"text","instructions":"Find the stage names of the NFIP claims journey as printed in the manual, in the order printed, and return them as an array of strings, exactly as printed"},"pol_deadline":{"type":"text","instructions":"Find the number of days a policyholder has to submit a proof of loss after the date of loss, exactly as written"}}
+          SRCS=[("dwc1_claim_form","https://www.dir.ca.gov/dwc/dwcform1.pdf"),("nfip_claims_manual_2025","https://agents.floodsmart.gov/sites/default/files/media/document/2025-08/fema_nfip-ClaimsManual-June2025-508c.pdf")]
+          FIELDS=[FIELDS_A,FIELDS_B]
+          texts=[]
+          for i,(name,url) in enumerate(SRCS):
+              b=dg.ut_fetch(url); h=hashlib.sha256(b).hexdigest()
+              p="/tmp/ins_src%d.pdf"%i; t="/tmp/ins_src%d.txt"%i
+              open(p,"wb").write(b)
+              subprocess.run(["pdftotext","-layout",p,t],check=True)
+              text=re.sub(r"\s+"," ",open(t,encoding="utf-8",errors="ignore").read()).strip()
+              texts.append((name,text))
+              print("insurance source "+name+" sha256="+h[:16]+" chars="+str(len(text)),flush=True)
+          def extract(model,fields,text):
+              body={"model":model,"state":text,"fields":fields}
+              if model=="scaledown/extract":
+                  body["provider"]={"options":{"scaledown":{"threshold":0.3,"top_n":10}}}
+              data,status,latency,err=dg.post("https://openrouter.ai/api/alpha/extractions",body,KEY)
+              got,usage={},{}
+              if isinstance(data,dict):
+                  usage=data.get("usage") or {}
+                  resp=None
+                  for k in ("fields","results","answers","extractions","output"):
+                      if isinstance(data.get(k),dict): resp=data[k]; break
+                  if resp:
+                      for n,s in resp.items(): got[n]=(s.get("value",s.get("guess",s.get("text",""))) if isinstance(s,dict) else s)
+              return status,latency,err,usage,got
+          def hit(got):
+              return sum(1 for v in got.values() if str(v or "").strip() not in ("","[]"))
+          rows=[]
+          for i,(name,text) in enumerate(texts):
+              st,la,er,us,got=extract("scaledown/extract",FIELDS[i],text)
+              r=dg.base_row("insurance","scaledown/extract","insurance_claims",dg.measure_tokens(text),name)
+              r["status"]=st; r["latency_s"]=la; r["ok"]=st==200; r["error"]=(er or "")[:300]
+              r["measured_input_tokens"]=us.get("input_tokens",""); r["cost"]=us.get("cost","")
+              r["extracted"]=json.dumps(got)[:400]; r["fields_total"]=len(FIELDS[i]); r["fields_hit"]=hit(got)
+              rows.append(r)
+              print("insurance step1 scaledown "+name+" "+str(st)+" "+str(r["fields_hit"])+"/"+str(len(FIELDS[i])),flush=True)
+          PAIR=("perplexity/pplx-decider-v1.3:free","perplexity/pplx-decider-flash-v1.3:free")
+          for i,(name,text) in enumerate(texts):
+              out={}
+              def call(m):
+                  out[m]=extract(m,FIELDS[i],text)
+              ts=[threading.Thread(target=call,args=(m,)) for m in PAIR]
+              for t in ts: t.start()
+              for t in ts: t.join()
+              for m in PAIR:
+                  st,la,er,us,got=out.get(m,(-1,0,"no result",{},{}))
+                  r=dg.base_row("insurance",m,"insurance_claims",dg.measure_tokens(text),name)
+                  r["status"]=st; r["latency_s"]=la; r["ok"]=st==200; r["error"]=(er or "")[:300]
+                  r["measured_input_tokens"]=us.get("input_tokens",""); r["cost"]=us.get("cost","")
+                  r["extracted"]=json.dumps(got)[:400]; r["fields_total"]=len(FIELDS[i]); r["fields_hit"]=hit(got)
+                  rows.append(r)
+                  print("insurance step2 "+m+" "+name+" "+str(st)+" "+str(r["fields_hit"])+"/"+str(len(FIELDS[i])),flush=True)
+          dg.write_rows("gym_results.csv",rows)
+          print("insurance wrote "+str(len(rows))+" rows to gym_results.csv",flush=True)
           PYEOF
           elif [ "$BACKEND" = "task1" ]; then
             python - <<'PYEOF'
